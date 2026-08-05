@@ -1,0 +1,37 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Global Media Controller</title>
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <!-- Header Bar -->
+  <div class="header">
+    <div class="brand">
+      <div class="logo">
+        <img src="../icons/icon64.png" width="22" height="22" alt="Logo">
+      </div>
+      <div class="title-group">
+        <h1>Media Controller</h1>
+        <span class="tab-badge" id="active-media-count">0 Active</span>
+      </div>
+    </div>
+  </div>
+
+  <!-- Master Media Tabs Container -->
+  <div class="container" id="media-tabs-list">
+    <!-- Active media cards dynamically rendered here -->
+  </div>
+
+  <!-- Empty State View -->
+  <div class="empty-state hidden" id="empty-state">
+    <div class="empty-icon">🎵</div>
+    <h2>No Active Media</h2>
+    <p>No audio or video playback detected across open tabs.</p>
+  </div>
+
+  <script src="popup.js"></script>
+</body>
+</html>
