@@ -76,9 +76,21 @@ document.addEventListener('DOMContentLoaded', () => {
       header.appendChild(focusBtn);
       card.appendChild(header);
 
-      // 2. Main Playback Controls (Play/Pause, Time Seek Bar)
+      // 2. Main Playback Controls (Prev, Play/Pause, Next, Time Seek Bar)
       const mainRow = document.createElement('div');
       mainRow.className = 'controls-main';
+
+      const prevBtn = document.createElement('button');
+      prevBtn.className = 'btn-secondary';
+      prevBtn.textContent = '⏮';
+      prevBtn.title = 'Previous Track';
+      prevBtn.addEventListener('click', () => {
+        chrome.runtime.sendMessage({
+          action: 'controlMedia',
+          targetTabId: tabId,
+          command: 'prevTrack'
+        }, () => loadMediaTabs());
+      });
 
       const playBtn = document.createElement('button');
       playBtn.className = 'btn-icon';
@@ -89,6 +101,18 @@ document.addEventListener('DOMContentLoaded', () => {
           action: 'controlMedia',
           targetTabId: tabId,
           command: 'togglePlay'
+        }, () => loadMediaTabs());
+      });
+
+      const nextBtn = document.createElement('button');
+      nextBtn.className = 'btn-secondary';
+      nextBtn.textContent = '⏭';
+      nextBtn.title = 'Next Track';
+      nextBtn.addEventListener('click', () => {
+        chrome.runtime.sendMessage({
+          action: 'controlMedia',
+          targetTabId: tabId,
+          command: 'nextTrack'
         }, () => loadMediaTabs());
       });
 
@@ -116,7 +140,9 @@ document.addEventListener('DOMContentLoaded', () => {
       seekContainer.appendChild(seekRange);
       seekContainer.appendChild(timeText);
 
+      mainRow.appendChild(prevBtn);
       mainRow.appendChild(playBtn);
+      mainRow.appendChild(nextBtn);
       mainRow.appendChild(seekContainer);
       card.appendChild(mainRow);
 

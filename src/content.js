@@ -13,7 +13,7 @@
       }
     });
 
-    return mediaNodes.filter((m) => m.readyState >= 1 || m.src || m.currentSrc || m.duration > 0);
+    return mediaNodes.filter((m) => m.readyState >= 1 || m.src || m.currentSrc || m.duration > 0 || !m.paused);
   }
 
   // Setup Web Audio API Gain Node for Volume Boosting (up to 400%)
@@ -37,12 +37,11 @@
       audioCtxMap.set(media, boostObj);
       return boostObj;
     } catch (e) {
-      // AudioContext already attached or CORS restrictions
       return null;
     }
   }
 
-  // Show On-Screen HUD feedback toast (e.g., "Speed: 1.50x", "Volume: 150%")
+  // Show On-Screen HUD feedback toast
   let hudTimer = null;
   function showHUD(text, icon = '🎵') {
     let hud = document.getElementById('gmc-hud-toast');
@@ -61,85 +60,142 @@
     }, 1500);
   }
 
+  // Site-specific track skipper for Spotify, YouTube Music, SoundCloud, YouTube
+  function triggerSiteTrackSkip(direction) {
+    const host = window.location.hostname;
+
+    // Spotify Web Player
+    if (host.includes('spotify.com')) {
+      const selector = direction === 'next'
+        ? 'button[data-testid="control-button-skip-forward"]'
+        : 'button[data-testid="control-button-skip-back"]';
+      const btn = document.querySelector(selector);
+      if (btn) { btn.click(); return true; }
+    }
+
+    // YouTube Music
+    if (host.includes('music.youtube.com')) {
+      const selector = direction === 'next'
+        ? '.next-button, button.next-button, ytd-player-bar .next-button'
+        : '.previous-button, button.previous-button, ytd-player-bar .previous-button';
+      const btn = document.querySelector(selector);
+      if (btn) { btn.click(); return true; }
+    }
+
+    // YouTube
+    if (host.includes('youtube.com')) {
+      const btn = document.querySelector(direction === 'next' ? '.ytp-next-button' : '.ytp-prev-button');
+      if (btn) { btn.click(); return true; }
+    }
+
+    // SoundCloud
+    if (host.includes('soundcloud.com')) {
+      const btn = document.querySelector(direction === 'next' ? '.skipControl__next' : '.skipControl__previous');
+      if (btn) { btn.click(); return true; }
+    }
+
+    return false;
+  }
+
   // Handle incoming command execution
   function executeCommand(command, value, targetIndex = 0) {
     const elements = getMediaElements();
-    if (elements.length === 0) return { success: false, reason: 'No media elements found' };
-
     const media = elements[targetIndex] || elements[0];
 
     switch (command) {
+      case 'nextTrack':
+        if (!triggerSiteTrackSkip('next')) {
+          if (media && media.duration) {
+            media.currentTime = Math.min(media.duration, media.currentTime + 10);
+          }
+        }
+        showHUD('Next Track', '⏭️');
+        break;
+
+      case 'prevTrack':
+        if (!triggerSiteTrackSkip('prev')) {
+          if (media) {
+            media.currentTime = Math.max(0, media.currentTime - 10);
+          }
+        }
+        showHUD('Previous Track', '⏮️');
+        break;
+
       case 'togglePlay':
-        if (media.paused) {
-          media.play();
-          showHUD('Playing', '▶️');
-        } else {
-          media.pause();
-          showHUD('Paused', '⏸️');
+        if (media) {
+          if (media.paused) {
+            media.play();
+            showHUD('Playing', '▶️');
+          } else {
+            media.pause();
+            showHUD('Paused', '⏸️');
+          }
         }
         break;
 
-      case 'play':
-        media.play();
-        showHUD('Playing', '▶️');
-        break;
-
-      case 'pause':
-        media.pause();
-        showHUD('Paused', '⏸️');
-        break;
-
       case 'setSpeed':
-        const newSpeed = Math.max(0.1, Math.min(16.0, parseFloat(value) || 1.0));
-        media.playbackRate = newSpeed;
-        showHUD(`Speed: ${newSpeed.toFixed(2)}x`, '⚡');
+        if (media) {
+          const newSpeed = Math.max(0.1, Math.min(16.0, parseFloat(value) || 1.0));
+          media.playbackRate = newSpeed;
+          showHUD(`Speed: ${newSpeed.toFixed(2)}x`, '⚡');
+        }
         break;
 
       case 'adjustSpeed':
-        const currentSpeed = media.playbackRate || 1.0;
-        const speedDelta = parseFloat(value) || 0.25;
-        const adjustedSpeed = Math.max(0.1, Math.min(16.0, currentSpeed + speedDelta));
-        media.playbackRate = adjustedSpeed;
-        showHUD(`Speed: ${adjustedSpeed.toFixed(2)}x`, '⚡');
+        if (media) {
+          const currentSpeed = media.playbackRate || 1.0;
+          const speedDelta = parseFloat(value) || 0.25;
+          const adjustedSpeed = Math.max(0.1, Math.min(16.0, currentSpeed + speedDelta));
+          media.playbackRate = adjustedSpeed;
+          showHUD(`Speed: ${adjustedSpeed.toFixed(2)}x`, '⚡');
+        }
         break;
 
       case 'setVolume':
-        const vol = Math.max(0, Math.min(1, parseFloat(value)));
-        media.volume = vol;
-        media.muted = vol === 0;
-        showHUD(`Volume: ${Math.round(vol * 100)}%`, vol === 0 ? '🔇' : '🔊');
+        if (media) {
+          const vol = Math.max(0, Math.min(1, parseFloat(value)));
+          media.volume = vol;
+          media.muted = vol === 0;
+          showHUD(`Volume: ${Math.round(vol * 100)}%`, vol === 0 ? '🔇' : '🔊');
+        }
         break;
 
       case 'setAudioBoost':
-        const boostVal = Math.max(1.0, Math.min(4.0, parseFloat(value) || 1.0));
-        const boostObj = getOrCreateAudioBoost(media);
-        if (boostObj) {
-          boostObj.gainNode.gain.value = boostVal;
-          boostObj.boostLevel = boostVal;
-          showHUD(`Audio Boost: ${Math.round(boostVal * 100)}%`, '🚀');
-        } else {
-          showHUD('Boost unavailable on this media', '⚠️');
+        if (media) {
+          const boostVal = Math.max(1.0, Math.min(4.0, parseFloat(value) || 1.0));
+          const boostObj = getOrCreateAudioBoost(media);
+          if (boostObj) {
+            boostObj.gainNode.gain.value = boostVal;
+            boostObj.boostLevel = boostVal;
+            showHUD(`Audio Boost: ${Math.round(boostVal * 100)}%`, '🚀');
+          } else {
+            showHUD('Boost unavailable on this media', '⚠️');
+          }
         }
         break;
 
       case 'toggleMute':
-        media.muted = !media.muted;
-        showHUD(media.muted ? 'Muted' : 'Unmuted', media.muted ? '🔇' : '🔊');
+        if (media) {
+          media.muted = !media.muted;
+          showHUD(media.muted ? 'Muted' : 'Unmuted', media.muted ? '🔇' : '🔊');
+        }
         break;
 
       case 'seek':
-        if (media.duration) {
+        if (media && media.duration) {
           media.currentTime = Math.max(0, Math.min(media.duration, parseFloat(value)));
         }
         break;
 
       case 'togglePiP':
-        if (document.pictureInPictureElement === media) {
-          document.exitPictureInPicture().catch(() => {});
-          showHUD('Picture-in-Picture Closed', '🖼️');
-        } else if (document.pictureInPictureEnabled && media.requestPictureInPicture) {
-          media.requestPictureInPicture().catch(() => {});
-          showHUD('Picture-in-Picture Active', '🖼️');
+        if (media) {
+          if (document.pictureInPictureElement === media) {
+            document.exitPictureInPicture().catch(() => {});
+            showHUD('Picture-in-Picture Closed', '🖼️');
+          } else if (document.pictureInPictureEnabled && media.requestPictureInPicture) {
+            media.requestPictureInPicture().catch(() => {});
+            showHUD('Picture-in-Picture Active', '🖼️');
+          }
         }
         break;
     }
