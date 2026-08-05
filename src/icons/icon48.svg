@@ -1,30 +1,24 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 128 128">
+<svg width="48" height="48" viewBox="0 0 128 128" fill="none" xmlns="http://www.w3.org/2000/svg">
   <defs>
-    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#1e1e2e"/>
-      <stop offset="100%" stop-color="#0f0f17"/>
+    <linearGradient id="bgGrad" x1="0" y1="0" x2="128" y2="128" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#1f242d"/>
+      <stop offset="100%" stop-color="#0d1117"/>
     </linearGradient>
-    <linearGradient id="accent" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#6366f1"/>
-      <stop offset="100%" stop-color="#a855f7"/>
+    <linearGradient id="playGrad" x1="30" y1="30" x2="98" y2="98" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#ffffff"/>
+      <stop offset="100%" stop-color="#f0f6fc"/>
     </linearGradient>
-    <filter id="glow" x="-20%" y="-20%" width="140%" height="140%">
-      <feGaussianBlur stdDeviation="4" result="blur"/>
-      <feComposite in="SourceGraphic" in2="blur" operator="over"/>
-    </filter>
   </defs>
 
-  <!-- Background Card -->
-  <rect width="128" height="128" rx="28" fill="url(#bg)"/>
-  <rect x="2" y="2" width="124" height="124" rx="26" fill="none" stroke="url(#accent)" stroke-width="3" stroke-opacity="0.4"/>
+  <!-- Dark Obsidian Card Body -->
+  <rect x="4" y="4" width="120" height="120" rx="28" fill="url(#bgGrad)" stroke="#30363d" stroke-width="4"/>
+  
+  <!-- Outer Silver Circle Accent -->
+  <circle cx="64" cy="64" r="44" stroke="#30363d" stroke-width="3" fill="#161b22"/>
 
-  <!-- Play Symbol & Audio Equalizer Wave -->
-  <g filter="url(#glow)">
-    <!-- Play Triangle -->
-    <path d="M42 36 L92 64 L42 92 Z" fill="url(#accent)"/>
-    
-    <!-- Audio Wave Lines -->
-    <rect x="98" y="52" width="4" height="24" rx="2" fill="#a855f7"/>
-    <rect x="106" y="44" width="4" height="40" rx="2" fill="#6366f1"/>
-  </g>
+  <!-- Large Centered Crisp Play Button Circle (▶) -->
+  <circle cx="64" cy="64" r="34" fill="url(#playGrad)"/>
+  
+  <!-- Inner Play Triangle -->
+  <polygon points="56,46 80,64 56,82" fill="#0d1117"/>
 </svg>

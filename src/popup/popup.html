@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Global Media Controller</title>
+  <title>Media Controls</title>
   <link rel="stylesheet" href="popup.css">
 </head>
 <body>
@@ -11,10 +11,10 @@
   <div class="header">
     <div class="brand">
       <div class="logo">
-        <img src="../icons/icon64.png" width="22" height="22" alt="Logo">
+        <img src="../icons/icon32.svg" class="header-logo-img" alt="Media Controls Logo">
       </div>
       <div class="title-group">
-        <h1>Media Controller</h1>
+        <h1>Media Controls</h1>
         <span class="tab-badge" id="active-media-count">0 Active</span>
       </div>
     </div>
@@ -27,7 +27,13 @@
 
   <!-- Empty State View -->
   <div class="empty-state hidden" id="empty-state">
-    <div class="empty-icon">🎵</div>
+    <div class="empty-icon">
+      <svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M9 18V5l12-2v13"></path>
+        <circle cx="6" cy="18" r="3"></circle>
+        <circle cx="18" cy="16" r="3"></circle>
+      </svg>
+    </div>
     <h2>No Active Media</h2>
     <p>No audio or video playback detected across open tabs.</p>
   </div>

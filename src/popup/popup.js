@@ -3,6 +3,8 @@ document.addEventListener('DOMContentLoaded', () => {
   const emptyState = document.getElementById('empty-state');
   const activeCountBadge = document.getElementById('active-media-count');
 
+  let isUserInteracting = false;
+
   function formatTime(seconds) {
     if (!seconds || isNaN(seconds) || seconds === Infinity) return '0:00';
     const m = Math.floor(seconds / 60);
@@ -10,18 +12,113 @@ document.addEventListener('DOMContentLoaded', () => {
     return `${m}:${s < 10 ? '0' : ''}${s}`;
   }
 
+  function createSVGElement(svgString) {
+    const template = document.createElement('template');
+    template.innerHTML = svgString.trim();
+    return template.content.firstChild;
+  }
+
+  // Smooth Mute Slider Glide Micro-Animation
+  function animateVolumeSlider(slider, targetVal, durationMs = 220) {
+    const startVal = parseFloat(slider.value) || 0;
+    const startTime = performance.now();
+
+    function step(now) {
+      const elapsed = now - startTime;
+      const progress = Math.min(1, elapsed / durationMs);
+      const ease = progress < 0.5 ? 2 * progress * progress : 1 - Math.pow(-2 * progress + 2, 2) / 2;
+      const currentVal = startVal + (targetVal - startVal) * ease;
+      slider.value = currentVal.toFixed(3);
+
+      if (progress < 1) {
+        requestAnimationFrame(step);
+      } else {
+        slider.value = targetVal.toString();
+      }
+    }
+    requestAnimationFrame(step);
+  }
+
+  // Continuous Looping JS Horizontal Scroll with Initial & End Pauses
+  function setupHoverScroll(wrapper) {
+    if (!wrapper || wrapper.dataset.scrollBound === 'true') return;
+    wrapper.dataset.scrollBound = 'true';
+
+    let scrollInterval = null;
+    let initialPauseTimeout = null;
+    let endPauseTimeout = null;
+
+    function startScrolling() {
+      const maxScroll = wrapper.scrollWidth - wrapper.clientWidth;
+      if (maxScroll <= 0 || !wrapper.matches(':hover')) return;
+
+      wrapper.scrollLeft = 0;
+      let currentScroll = 0;
+
+      // Pause at the beginning for 1s before scrolling starts
+      clearTimeout(initialPauseTimeout);
+      initialPauseTimeout = setTimeout(() => {
+        if (!wrapper.matches(':hover')) return;
+
+        clearInterval(scrollInterval);
+        scrollInterval = setInterval(() => {
+          if (!wrapper.matches(':hover')) {
+            clearInterval(scrollInterval);
+            wrapper.scrollLeft = 0;
+            return;
+          }
+
+          currentScroll += 1;
+          wrapper.scrollLeft = currentScroll;
+
+          if (currentScroll >= maxScroll) {
+            clearInterval(scrollInterval);
+            clearTimeout(endPauseTimeout);
+            endPauseTimeout = setTimeout(() => {
+              if (wrapper.matches(':hover')) {
+                wrapper.scrollLeft = 0;
+                startScrolling();
+              } else {
+                wrapper.scrollLeft = 0;
+              }
+            }, 1200);
+          }
+        }, 30);
+      }, 1000);
+    }
+
+    wrapper.addEventListener('mouseenter', () => {
+      startScrolling();
+    });
+
+    wrapper.addEventListener('mouseleave', () => {
+      clearInterval(scrollInterval);
+      clearTimeout(initialPauseTimeout);
+      clearTimeout(endPauseTimeout);
+      wrapper.scrollLeft = 0;
+    });
+  }
+
+  // Instant 0ms Load: Render cached media tabs immediately from storage!
+  chrome.storage.local.get(['cachedMediaTabs'], (res) => {
+    if (res.cachedMediaTabs && res.cachedMediaTabs.length > 0) {
+      updateMediaTabsUI(res.cachedMediaTabs, true);
+    }
+    loadMediaTabs();
+  });
+
   function loadMediaTabs() {
     chrome.runtime.sendMessage({ action: 'getAllMediaTabs' }, (response) => {
       if (chrome.runtime.lastError || !response) {
-        renderEmptyState();
+        if (container.children.length === 0) renderEmptyState();
         return;
       }
 
       const mediaTabs = response.mediaTabs || [];
-      if (mediaTabs.length === 0) {
+      if (mediaTabs.length === 0 && container.children.length === 0) {
         renderEmptyState();
-      } else {
-        renderMediaTabs(mediaTabs);
+      } else if (mediaTabs.length > 0) {
+        updateMediaTabsUI(mediaTabs, false);
       }
     });
   }
@@ -32,212 +129,413 @@ document.addEventListener('DOMContentLoaded', () => {
     activeCountBadge.textContent = '0 Active';
   }
 
-  function renderMediaTabs(mediaTabs) {
+  function updateMediaTabsUI(mediaTabs, isInitialCacheLoad = false) {
     emptyState.classList.add('hidden');
-    container.innerHTML = '';
 
-    let totalPlaying = 0;
+    const playingTabs = mediaTabs.filter((t) => t.isPlaying);
+    activeCountBadge.textContent = `${mediaTabs.length} Tabs (${playingTabs.length} Playing)`;
+
+    const existingRows = container.querySelectorAll('.media-item-row');
+    const existingTabIds = new Set(Array.from(existingRows).map((r) => parseInt(r.dataset.tabId, 10)));
+    const currentTabIds = new Set(mediaTabs.map((t) => t.tabId));
+
+    const isSetIdentical = existingTabIds.size === currentTabIds.size &&
+      Array.from(existingTabIds).every((id) => currentTabIds.has(id));
+
+    // ONLY rebuild DOM structure if tabs were added or removed
+    if (!isSetIdentical || existingRows.length === 0) {
+      container.innerHTML = '';
+
+      // Group tabs by App Category into single combined App Cards!
+      const grouped = {};
+      mediaTabs.forEach((t) => {
+        const catKey = t.appCategory ? t.appCategory.name : 'Web Players';
+        if (!grouped[catKey]) grouped[catKey] = [];
+        grouped[catKey].push(t);
+      });
+
+      Object.keys(grouped).forEach((catName) => {
+        const appCard = document.createElement('div');
+        appCard.className = 'app-card';
+
+        // Unified App Header
+        const cardHeader = document.createElement('div');
+        cardHeader.className = 'app-card-header';
+        
+        const catIcon = document.createElement('img');
+        catIcon.className = 'app-icon';
+        catIcon.src = grouped[catName][0].tabFavIconUrl || '../icons/icon16.png';
+        catIcon.onerror = () => { catIcon.src = '../icons/icon16.png'; };
+
+        const titleSpan = document.createElement('span');
+        titleSpan.textContent = catName;
+
+        cardHeader.appendChild(catIcon);
+        cardHeader.appendChild(titleSpan);
+        appCard.appendChild(cardHeader);
+
+        // Combine all items from this app into one card
+        grouped[catName].forEach((tabObj) => {
+          appCard.appendChild(createMediaItemRow(tabObj));
+        });
+
+        container.appendChild(appCard);
+      });
+
+      // Attach continuous smooth JS hover scroll listeners
+      container.querySelectorAll('.scroll-wrapper').forEach(setupHoverScroll);
+
+      return;
+    }
+
+    // Smooth In-Place Updates (Zero Flashing)
+    if (isUserInteracting) return;
+
+    const now = Date.now();
 
     mediaTabs.forEach((tabObj) => {
-      const { tabId, tabTitle, tabFavIconUrl, media } = tabObj;
-      const primaryMedia = media[0] || {};
-      if (primaryMedia.isPlaying) totalPlaying++;
+      const row = container.querySelector(`.media-item-row[data-tab-id="${tabObj.tabId}"]`);
+      if (!row) return;
 
-      const card = document.createElement('div');
-      card.className = 'tab-card';
+      const primaryMedia = tabObj.media[0] || {};
 
-      // 1. Header (Favicon, Title, Jump to Tab)
-      const header = document.createElement('div');
-      header.className = 'tab-header';
+      // Check play/pause optimistic click lock (within 1.2s)
+      const lastUserClickTime = parseInt(row.dataset.userClickTime || '0', 10);
+      const isUserClickLockActive = (now - lastUserClickTime) < 1200;
 
-      const info = document.createElement('div');
-      info.className = 'tab-info';
+      // Check mute optimistic click lock (within 1.2s)
+      const lastMuteClickTime = parseInt(row.dataset.userMuteClickTime || '0', 10);
+      const isMuteClickLockActive = (now - lastMuteClickTime) < 1200;
 
-      const icon = document.createElement('img');
-      icon.className = 'tab-favicon';
-      icon.src = tabFavIconUrl || '../icons/icon16.png';
-      icon.alt = 'Tab Icon';
+      if (!isUserClickLockActive) {
+        row.classList.toggle('is-playing', tabObj.isPlaying);
+      }
 
-      const title = document.createElement('span');
-      title.className = 'tab-title';
-      title.textContent = tabTitle || 'Untitled Media Tab';
+      const titleEl = row.querySelector('.track-title');
+      const artistEl = row.querySelector('.track-artist');
+      const artImg = row.querySelector('.track-artwork');
 
-      info.appendChild(icon);
-      info.appendChild(title);
+      if (titleEl && tabObj.trackMeta.title && titleEl.textContent !== tabObj.trackMeta.title) {
+        titleEl.textContent = tabObj.trackMeta.title;
+      }
+      if (artistEl && tabObj.trackMeta.artist && !artistEl.textContent.startsWith(tabObj.trackMeta.artist)) {
+        artistEl.textContent = tabObj.trackMeta.artist;
+      }
+      if (artImg && tabObj.trackMeta.artwork && artImg.src !== tabObj.trackMeta.artwork) {
+        artImg.src = tabObj.trackMeta.artwork;
+      }
 
-      const focusBtn = document.createElement('button');
-      focusBtn.className = 'focus-btn';
-      focusBtn.textContent = 'Jump ↗';
-      focusBtn.addEventListener('click', () => {
-        chrome.runtime.sendMessage({ action: 'focusTab', targetTabId: tabId });
-      });
+      const seekRange = row.querySelector('.seek-range');
+      const timeText = row.querySelector('.time-text');
+      if (seekRange && !seekRange.matches(':focus')) {
+        seekRange.max = primaryMedia.duration || '100';
+        seekRange.value = primaryMedia.currentTime || '0';
+      }
+      if (timeText) {
+        timeText.textContent = `${formatTime(primaryMedia.currentTime)} / ${formatTime(primaryMedia.duration)}`;
+      }
 
-      header.appendChild(info);
-      header.appendChild(focusBtn);
-      card.appendChild(header);
+      // Symmetrical Play/Pause Icons Update
+      const playBtn = row.querySelector('.play-btn');
+      if (playBtn && !isUserClickLockActive) {
+        const currentIconIsPause = playBtn.querySelector('rect') !== null;
+        if (currentIconIsPause !== tabObj.isPlaying) {
+          playBtn.title = tabObj.isPlaying ? 'Pause' : 'Play';
+          playBtn.innerHTML = '';
+          const playSvg = tabObj.isPlaying
+            ? '<svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor"><rect x="5" y="4" width="4" height="16" rx="1"></rect><rect x="15" y="4" width="4" height="16" rx="1"></rect></svg>'
+            : '<svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor"><polygon points="6 4 20 12 6 20 6 4"></polygon></svg>';
+          playBtn.appendChild(createSVGElement(playSvg));
+        }
+      }
 
-      // 2. Main Playback Controls (Prev, Play/Pause, Next, Time Seek Bar)
-      const mainRow = document.createElement('div');
-      mainRow.className = 'controls-main';
+      // Mute Button (16px Icon)
+      const muteBtn = row.querySelector('.mute-btn');
+      const volRange = row.querySelector('.vol-range');
+      if (muteBtn && !isMuteClickLockActive) {
+        muteBtn.classList.toggle('is-muted', primaryMedia.muted);
+        muteBtn.title = primaryMedia.muted ? 'Unmute' : 'Mute';
+        muteBtn.innerHTML = '';
+        const muteSvg = primaryMedia.muted
+          ? '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="1" y1="1" x2="23" y2="23"></line><path d="M9 9v6a1 1 0 0 0 1 1h4l5 5V4L15 9H9z"></path></svg>'
+          : '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon><path d="M19.07 4.93a10 10 0 0 1 0 14.14M15.54 8.46a5 5 0 0 1 0 7.07"></path></svg>';
+        muteBtn.appendChild(createSVGElement(muteSvg));
+      }
+      if (volRange && !volRange.matches(':focus') && !isMuteClickLockActive) {
+        volRange.value = primaryMedia.muted ? '0' : (primaryMedia.volume !== undefined ? primaryMedia.volume : '1');
+      }
 
-      const prevBtn = document.createElement('button');
-      prevBtn.className = 'btn-secondary';
-      prevBtn.textContent = '⏮';
-      prevBtn.title = 'Previous Track';
-      prevBtn.addEventListener('click', () => {
-        chrome.runtime.sendMessage({
-          action: 'controlMedia',
-          targetTabId: tabId,
-          command: 'prevTrack'
-        }, () => loadMediaTabs());
-      });
-
-      const playBtn = document.createElement('button');
-      playBtn.className = 'btn-icon';
-      playBtn.textContent = primaryMedia.isPlaying ? '⏸' : '▶';
-      playBtn.title = primaryMedia.isPlaying ? 'Pause' : 'Play';
-      playBtn.addEventListener('click', () => {
-        chrome.runtime.sendMessage({
-          action: 'controlMedia',
-          targetTabId: tabId,
-          command: 'togglePlay'
-        }, () => loadMediaTabs());
-      });
-
-      const nextBtn = document.createElement('button');
-      nextBtn.className = 'btn-secondary';
-      nextBtn.textContent = '⏭';
-      nextBtn.title = 'Next Track';
-      nextBtn.addEventListener('click', () => {
-        chrome.runtime.sendMessage({
-          action: 'controlMedia',
-          targetTabId: tabId,
-          command: 'nextTrack'
-        }, () => loadMediaTabs());
-      });
-
-      const seekContainer = document.createElement('div');
-      seekContainer.className = 'seek-container';
-
-      const timeText = document.createElement('span');
-      timeText.className = 'time-text';
-      timeText.textContent = `${formatTime(primaryMedia.currentTime)} / ${formatTime(primaryMedia.duration)}`;
-
-      const seekRange = document.createElement('input');
-      seekRange.type = 'range';
-      seekRange.min = '0';
-      seekRange.max = primaryMedia.duration || '100';
-      seekRange.value = primaryMedia.currentTime || '0';
-      seekRange.addEventListener('change', (e) => {
-        chrome.runtime.sendMessage({
-          action: 'controlMedia',
-          targetTabId: tabId,
-          command: 'seek',
-          value: e.target.value
-        });
-      });
-
-      seekContainer.appendChild(seekRange);
-      seekContainer.appendChild(timeText);
-
-      mainRow.appendChild(prevBtn);
-      mainRow.appendChild(playBtn);
-      mainRow.appendChild(nextBtn);
-      mainRow.appendChild(seekContainer);
-      card.appendChild(mainRow);
-
-      // 3. Secondary Controls (Mute, Volume Range, Boost, Speed Pills, PiP)
-      const secRow = document.createElement('div');
-      secRow.className = 'controls-main';
-      secRow.style.marginTop = '4px';
-
-      const muteBtn = document.createElement('button');
-      muteBtn.className = 'btn-secondary';
-      muteBtn.textContent = primaryMedia.muted ? '🔇' : '🔊';
-      muteBtn.title = primaryMedia.muted ? 'Unmute' : 'Mute';
-      muteBtn.addEventListener('click', () => {
-        chrome.runtime.sendMessage({
-          action: 'controlMedia',
-          targetTabId: tabId,
-          command: 'toggleMute'
-        }, () => loadMediaTabs());
-      });
-
-      const volRange = document.createElement('input');
-      volRange.type = 'range';
-      volRange.min = '0';
-      volRange.max = '1';
-      volRange.step = '0.05';
-      volRange.value = primaryMedia.muted ? '0' : (primaryMedia.volume !== undefined ? primaryMedia.volume : '1');
-      volRange.style.width = '70px';
-      volRange.addEventListener('change', (e) => {
-        chrome.runtime.sendMessage({
-          action: 'controlMedia',
-          targetTabId: tabId,
-          command: 'setVolume',
-          value: e.target.value
-        });
-      });
-
-      const boostBtn = document.createElement('button');
-      boostBtn.className = `btn-secondary ${primaryMedia.boostLevel > 1 ? 'active' : ''}`;
-      boostBtn.textContent = '🚀';
-      boostBtn.title = 'Volume Boost (200%)';
-      boostBtn.addEventListener('click', () => {
-        const nextBoost = primaryMedia.boostLevel > 1.5 ? 1.0 : 2.0;
-        chrome.runtime.sendMessage({
-          action: 'controlMedia',
-          targetTabId: tabId,
-          command: 'setAudioBoost',
-          value: nextBoost
-        }, () => loadMediaTabs());
-      });
-
-      const pipBtn = document.createElement('button');
-      pipBtn.className = `btn-secondary ${primaryMedia.isPiP ? 'active' : ''}`;
-      pipBtn.textContent = '🖼️';
-      pipBtn.title = 'Picture-in-Picture';
-      pipBtn.addEventListener('click', () => {
-        chrome.runtime.sendMessage({
-          action: 'controlMedia',
-          targetTabId: tabId,
-          command: 'togglePiP'
-        }, () => loadMediaTabs());
-      });
-
-      // Speed pills
-      const speedContainer = document.createElement('div');
-      speedContainer.className = 'speed-pills';
-      const speeds = [0.5, 1.0, 1.25, 1.5, 2.0];
-      speeds.forEach((spd) => {
-        const pill = document.createElement('button');
-        pill.className = `pill ${Math.abs(primaryMedia.playbackRate - spd) < 0.05 ? 'active' : ''}`;
-        pill.textContent = `${spd}x`;
-        pill.addEventListener('click', () => {
-          chrome.runtime.sendMessage({
-            action: 'controlMedia',
-            targetTabId: tabId,
-            command: 'setSpeed',
-            value: spd
-          }, () => loadMediaTabs());
-        });
-        speedContainer.appendChild(pill);
-      });
-
-      secRow.appendChild(muteBtn);
-      secRow.appendChild(volRange);
-      secRow.appendChild(boostBtn);
-      secRow.appendChild(pipBtn);
-      secRow.appendChild(speedContainer);
-      card.appendChild(secRow);
-
-      container.appendChild(card);
+      const speedSelect = row.querySelector('.speed-select');
+      if (speedSelect && !speedSelect.matches(':focus')) {
+        const rate = (primaryMedia.playbackRate || 1.0).toFixed(2);
+        if (speedSelect.value !== rate) {
+          speedSelect.value = rate;
+        }
+      }
     });
-
-    activeCountBadge.textContent = `${mediaTabs.length} Active (${totalPlaying} Playing)`;
   }
 
-  // Initial load & poll every 1.5s for live progress updates
-  loadMediaTabs();
-  setInterval(loadMediaTabs, 1500);
+  function createMediaItemRow(tabObj) {
+    const { tabId, tabTitle, tabFavIconUrl, isPlaying, trackMeta, media } = tabObj;
+    const primaryMedia = media[0] || {};
+
+    const row = document.createElement('div');
+    row.className = `media-item-row ${isPlaying ? 'is-playing' : ''}`;
+    row.dataset.tabId = tabId;
+    row.dataset.preMuteVolume = (primaryMedia.volume !== undefined && primaryMedia.volume > 0) ? primaryMedia.volume.toString() : '1';
+
+    // 1. Top Section: Photo on Left + (Title, Artist, Volume & Speed) Beside Photo
+    const header = document.createElement('div');
+    header.className = 'tab-header';
+
+    // 80px Cover Artwork
+    const artImg = document.createElement('img');
+    artImg.className = 'track-artwork';
+    artImg.src = trackMeta.artwork || tabFavIconUrl || '../icons/icon64.png';
+    artImg.alt = 'Jump to Tab';
+    artImg.title = 'Click to jump to tab ↗';
+    artImg.onerror = () => { artImg.src = '../icons/icon64.png'; };
+    artImg.addEventListener('click', () => {
+      chrome.runtime.sendMessage({ action: 'focusTab', targetTabId: tabId });
+    });
+
+    // Right Column Beside Photo
+    const metaGroup = document.createElement('div');
+    metaGroup.className = 'meta-group';
+
+    const textBlock = document.createElement('div');
+    textBlock.className = 'meta-text-block';
+
+    const fullTitle = trackMeta.title || tabTitle || 'Untitled Media';
+    const fullArtist = trackMeta.artist || tabObj.appCategory?.name || 'Media Player';
+
+    const titleWrapper = document.createElement('div');
+    titleWrapper.className = 'scroll-wrapper';
+
+    const title = document.createElement('span');
+    title.className = 'track-title';
+    title.textContent = fullTitle;
+    titleWrapper.appendChild(title);
+
+    const artistWrapper = document.createElement('div');
+    artistWrapper.className = 'scroll-wrapper';
+
+    const artist = document.createElement('span');
+    artist.className = 'track-artist';
+    artist.textContent = fullArtist;
+    artistWrapper.appendChild(artist);
+
+    textBlock.appendChild(titleWrapper);
+    textBlock.appendChild(artistWrapper);
+
+    // Volume & Speed Control Row Inline Beside Photo
+    const volSpeedRow = document.createElement('div');
+    volSpeedRow.className = 'volume-speed-row';
+
+    const volGroup = document.createElement('div');
+    volGroup.className = 'volume-control-group';
+
+    const muteBtn = document.createElement('button');
+    muteBtn.className = `btn-secondary mute-btn ${primaryMedia.muted ? 'is-muted' : ''}`;
+    muteBtn.title = primaryMedia.muted ? 'Unmute' : 'Mute';
+    const muteSvg = primaryMedia.muted
+      ? '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="1" y1="1" x2="23" y2="23"></line><path d="M9 9v6a1 1 0 0 0 1 1h4l5 5V4L15 9H9z"></path></svg>'
+      : '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon><path d="M19.07 4.93a10 10 0 0 1 0 14.14M15.54 8.46a5 5 0 0 1 0 7.07"></path></svg>';
+    muteBtn.appendChild(createSVGElement(muteSvg));
+
+    const volRange = document.createElement('input');
+    volRange.type = 'range';
+    volRange.className = 'vol-range';
+    volRange.min = '0';
+    volRange.max = '1';
+    volRange.step = '0.05';
+    volRange.value = primaryMedia.muted ? '0' : (primaryMedia.volume !== undefined ? primaryMedia.volume : '1');
+    volRange.title = 'Volume';
+
+    // Click Mute with Remembered Previous Volume & Smooth Gliding Micro-Animation
+    muteBtn.addEventListener('click', () => {
+      row.dataset.userMuteClickTime = Date.now().toString();
+
+      const nextMutedState = !muteBtn.classList.contains('is-muted');
+      muteBtn.classList.toggle('is-muted', nextMutedState);
+
+      let targetVolume = 0;
+      if (nextMutedState) {
+        const curVal = parseFloat(volRange.value);
+        if (curVal > 0) row.dataset.preMuteVolume = curVal.toString();
+        targetVolume = 0;
+      } else {
+        targetVolume = parseFloat(row.dataset.preMuteVolume || '1');
+        if (targetVolume <= 0) targetVolume = 1;
+      }
+
+      animateVolumeSlider(volRange, targetVolume, 220);
+
+      muteBtn.innerHTML = '';
+      const newMuteSvg = nextMutedState
+        ? '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="1" y1="1" x2="23" y2="23"></line><path d="M9 9v6a1 1 0 0 0 1 1h4l5 5V4L15 9H9z"></path></svg>'
+        : '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon><path d="M19.07 4.93a10 10 0 0 1 0 14.14M15.54 8.46a5 5 0 0 1 0 7.07"></path></svg>';
+      muteBtn.appendChild(createSVGElement(newMuteSvg));
+
+      if (nextMutedState) {
+        chrome.runtime.sendMessage({ action: 'controlMedia', targetTabId: tabId, command: 'toggleMute' });
+      } else {
+        chrome.runtime.sendMessage({ action: 'controlMedia', targetTabId: tabId, command: 'setVolume', value: targetVolume });
+      }
+    });
+
+    volRange.addEventListener('change', (e) => {
+      row.dataset.userMuteClickTime = Date.now().toString();
+      const newVol = parseFloat(e.target.value);
+      muteBtn.classList.toggle('is-muted', newVol === 0);
+      if (newVol > 0) row.dataset.preMuteVolume = newVol.toString();
+
+      chrome.runtime.sendMessage({
+        action: 'controlMedia',
+        targetTabId: tabId,
+        command: 'setVolume',
+        value: e.target.value
+      });
+    });
+
+    volGroup.appendChild(muteBtn);
+    volGroup.appendChild(volRange);
+
+    // Right-Justified Speed Dropdown Menu
+    const speedSelect = document.createElement('select');
+    speedSelect.className = 'speed-select';
+    speedSelect.title = 'Playback Speed';
+    const speedOptions = [0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 3.0, 4.0];
+    const currentRate = parseFloat((primaryMedia.playbackRate || 1.0).toFixed(2));
+
+    speedOptions.forEach((spd) => {
+      const opt = document.createElement('option');
+      opt.value = spd.toFixed(2);
+      opt.textContent = `${spd}x`;
+      if (Math.abs(currentRate - spd) < 0.05) {
+        opt.selected = true;
+      }
+      speedSelect.appendChild(opt);
+    });
+
+    speedSelect.addEventListener('change', (e) => {
+      chrome.runtime.sendMessage({
+        action: 'controlMedia',
+        targetTabId: tabId,
+        command: 'setSpeed',
+        value: e.target.value
+      });
+    });
+
+    volSpeedRow.appendChild(volGroup);
+    volSpeedRow.appendChild(speedSelect);
+
+    metaGroup.appendChild(textBlock);
+    metaGroup.appendChild(volSpeedRow);
+
+    header.appendChild(artImg);
+    header.appendChild(metaGroup);
+
+    row.appendChild(header);
+
+    // 2. Bottom Row: Media Playback Controls (Prev, Play, Next) INLINE with Duration Seek Bar Slider + Time Text
+    const bottomRow = document.createElement('div');
+    bottomRow.className = 'controls-bottom-inline';
+
+    const playbackInline = document.createElement('div');
+    playbackInline.className = 'playback-buttons-inline';
+
+    const prevBtn = document.createElement('button');
+    prevBtn.className = 'btn-secondary';
+    prevBtn.title = 'Previous Track';
+    prevBtn.appendChild(createSVGElement('<svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor"><polygon points="19 20 9 12 19 4 19 20"></polygon><line x1="5" y1="19" x2="5" y2="5" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"></line></svg>'));
+    prevBtn.addEventListener('click', () => {
+      chrome.runtime.sendMessage({
+        action: 'controlMedia',
+        targetTabId: tabId,
+        command: 'prevTrack'
+      });
+    });
+
+    const playBtn = document.createElement('button');
+    playBtn.className = 'btn-icon play-btn';
+    playBtn.title = isPlaying ? 'Pause' : 'Play';
+    const playSvg = isPlaying
+      ? '<svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor"><rect x="5" y="4" width="4" height="16" rx="1"></rect><rect x="15" y="4" width="4" height="16" rx="1"></rect></svg>'
+      : '<svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor"><polygon points="6 4 20 12 6 20 6 4"></polygon></svg>';
+    playBtn.appendChild(createSVGElement(playSvg));
+
+    // Lock optimistic play state to prevent background polling state bounce
+    playBtn.addEventListener('click', () => {
+      row.dataset.userClickTime = Date.now().toString();
+
+      const nextPlayingState = !row.classList.contains('is-playing');
+      row.classList.toggle('is-playing', nextPlayingState);
+      playBtn.innerHTML = '';
+      const newPlaySvg = nextPlayingState
+        ? '<svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor"><rect x="5" y="4" width="4" height="16" rx="1"></rect><rect x="15" y="4" width="4" height="16" rx="1"></rect></svg>'
+        : '<svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor"><polygon points="6 4 20 12 6 20 6 4"></polygon></svg>';
+      playBtn.appendChild(createSVGElement(newPlaySvg));
+
+      chrome.runtime.sendMessage({
+        action: 'controlMedia',
+        targetTabId: tabId,
+        command: 'togglePlay'
+      });
+    });
+
+    const nextBtn = document.createElement('button');
+    nextBtn.className = 'btn-secondary';
+    nextBtn.title = 'Next Track';
+    nextBtn.appendChild(createSVGElement('<svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor"><polygon points="5 4 15 12 5 20 5 4"></polygon><line x1="19" y1="5" x2="19" y2="19" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"></line></svg>'));
+    nextBtn.addEventListener('click', () => {
+      chrome.runtime.sendMessage({
+        action: 'controlMedia',
+        targetTabId: tabId,
+        command: 'nextTrack'
+      });
+    });
+
+    playbackInline.appendChild(prevBtn);
+    playbackInline.appendChild(playBtn);
+    playbackInline.appendChild(nextBtn);
+
+    const seekContainer = document.createElement('div');
+    seekContainer.className = 'seek-container';
+
+    const seekRange = document.createElement('input');
+    seekRange.type = 'range';
+    seekRange.className = 'seek-range';
+    seekRange.title = 'Seek Position';
+    seekRange.min = '0';
+    seekRange.max = primaryMedia.duration || '100';
+    seekRange.value = primaryMedia.currentTime || '0';
+    seekRange.addEventListener('mousedown', () => { isUserInteracting = true; });
+    seekRange.addEventListener('mouseup', () => { isUserInteracting = false; });
+    seekRange.addEventListener('change', (e) => {
+      chrome.runtime.sendMessage({
+        action: 'controlMedia',
+        targetTabId: tabId,
+        command: 'seek',
+        value: e.target.value
+      });
+    });
+
+    const timeText = document.createElement('span');
+    timeText.className = 'time-text';
+    timeText.textContent = `${formatTime(primaryMedia.currentTime)} / ${formatTime(primaryMedia.duration)}`;
+
+    seekContainer.appendChild(seekRange);
+    seekContainer.appendChild(timeText);
+
+    bottomRow.appendChild(playbackInline);
+    bottomRow.appendChild(seekContainer);
+
+    row.appendChild(bottomRow);
+
+    return row;
+  }
+
+  // Snappy 400ms polling for live progress updates
+  setInterval(loadMediaTabs, 400);
 });
