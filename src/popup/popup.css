@@ -360,12 +360,15 @@ h1 {
   color: #ff7b72;
 }
 
-/* Upscaled Duration Time Text */
+/* Upscaled Duration Time Text with Fixed Alignment to Prevent Layout Shifts */
 .time-text {
   font-size: 12px;
   font-weight: 500;
   color: #8b949e;
   font-family: SFMono-Regular, Consolas, "Liberation Mono", Menlo, monospace;
+  font-variant-numeric: tabular-nums;
+  min-width: 84px;
+  text-align: right;
   flex-shrink: 0;
 }
 

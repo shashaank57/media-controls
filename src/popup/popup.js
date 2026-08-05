@@ -5,6 +5,16 @@ document.addEventListener('DOMContentLoaded', () => {
 
   let isUserInteracting = false;
 
+  // Reusable SVG Icon Templates
+  const SVG_ICONS = {
+    PLAY: '<svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor"><polygon points="6 4 20 12 6 20 6 4"></polygon></svg>',
+    PAUSE: '<svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor"><rect x="5" y="4" width="4" height="16" rx="1"></rect><rect x="15" y="4" width="4" height="16" rx="1"></rect></svg>',
+    PREV: '<svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor"><polygon points="19 20 9 12 19 4 19 20"></polygon><line x1="5" y1="19" x2="5" y2="5" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"></line></svg>',
+    NEXT: '<svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor"><polygon points="5 4 15 12 5 20 5 4"></polygon><line x1="19" y1="5" x2="19" y2="19" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"></line></svg>',
+    MUTE: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="1" y1="1" x2="23" y2="23"></line><path d="M9 9v6a1 1 0 0 0 1 1h4l5 5V4L15 9H9z"></path></svg>',
+    UNMUTE: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon><path d="M19.07 4.93a10 10 0 0 1 0 14.14M15.54 8.46a5 5 0 0 1 0 7.07"></path></svg>'
+  };
+
   function formatTime(seconds) {
     if (!seconds || isNaN(seconds) || seconds === Infinity) return '0:00';
     const m = Math.floor(seconds / 60);
@@ -55,7 +65,6 @@ document.addEventListener('DOMContentLoaded', () => {
       wrapper.scrollLeft = 0;
       let currentScroll = 0;
 
-      // Pause at the beginning for 1s before scrolling starts
       clearTimeout(initialPauseTimeout);
       initialPauseTimeout = setTimeout(() => {
         if (!wrapper.matches(':hover')) return;
@@ -99,54 +108,40 @@ document.addEventListener('DOMContentLoaded', () => {
     });
   }
 
-  // Instant 0ms Load: Render cached media tabs immediately from storage!
-  chrome.storage.local.get(['cachedMediaTabs'], (res) => {
-    if (res.cachedMediaTabs && res.cachedMediaTabs.length > 0) {
-      updateMediaTabsUI(res.cachedMediaTabs, true);
+  function updatePopupView(response) {
+    if (!response || !response.mediaTabs || response.mediaTabs.length === 0) {
+      container.innerHTML = '';
+      emptyState.classList.remove('hidden');
+      if (activeCountBadge) activeCountBadge.textContent = '0 Active';
+      return;
     }
-    loadMediaTabs();
-  });
 
-  function loadMediaTabs() {
-    chrome.runtime.sendMessage({ action: 'getAllMediaTabs' }, (response) => {
-      if (chrome.runtime.lastError || !response) {
-        if (container.children.length === 0) renderEmptyState();
-        return;
-      }
-
-      const mediaTabs = response.mediaTabs || [];
-      if (mediaTabs.length === 0 && container.children.length === 0) {
-        renderEmptyState();
-      } else if (mediaTabs.length > 0) {
-        updateMediaTabsUI(mediaTabs, false);
-      }
-    });
-  }
-
-  function renderEmptyState() {
-    container.innerHTML = '';
-    emptyState.classList.remove('hidden');
-    activeCountBadge.textContent = '0 Active';
-  }
-
-  function updateMediaTabsUI(mediaTabs, isInitialCacheLoad = false) {
     emptyState.classList.add('hidden');
 
-    const playingTabs = mediaTabs.filter((t) => t.isPlaying);
-    activeCountBadge.textContent = `${mediaTabs.length} Tabs (${playingTabs.length} Playing)`;
+    const mediaTabs = response.mediaTabs;
+    if (activeCountBadge) {
+      const playingCount = mediaTabs.filter(t => t.isPlaying).length;
+      activeCountBadge.textContent = `${playingCount} Active`;
+    }
 
-    const existingRows = container.querySelectorAll('.media-item-row');
-    const existingTabIds = new Set(Array.from(existingRows).map((r) => parseInt(r.dataset.tabId, 10)));
-    const currentTabIds = new Set(mediaTabs.map((t) => t.tabId));
+    // Identify if container cards need a full structural render or simple in-place update
+    const currentTabIds = new Set(mediaTabs.map(t => t.tabId));
+    const existingRows = Array.from(container.querySelectorAll('.media-item-row'));
+    const existingTabIds = new Set(existingRows.map(r => parseInt(r.dataset.tabId, 10)));
 
-    const isSetIdentical = existingTabIds.size === currentTabIds.size &&
-      Array.from(existingTabIds).every((id) => currentTabIds.has(id));
+    let needsFullRebuild = currentTabIds.size !== existingTabIds.size;
+    if (!needsFullRebuild) {
+      for (const id of currentTabIds) {
+        if (!existingTabIds.has(id)) {
+          needsFullRebuild = true;
+          break;
+        }
+      }
+    }
 
-    // ONLY rebuild DOM structure if tabs were added or removed
-    if (!isSetIdentical || existingRows.length === 0) {
+    if (needsFullRebuild) {
       container.innerHTML = '';
 
-      // Group tabs by App Category into single combined App Cards!
       const grouped = {};
       mediaTabs.forEach((t) => {
         const catKey = t.appCategory ? t.appCategory.name : 'Web Players';
@@ -215,11 +210,15 @@ document.addEventListener('DOMContentLoaded', () => {
       const artistEl = row.querySelector('.track-artist');
       const artImg = row.querySelector('.track-artwork');
 
-      if (titleEl && tabObj.trackMeta.title && titleEl.textContent !== tabObj.trackMeta.title) {
+      if (titleEl && tabObj.trackMeta.title && titleEl.textContent.trim() !== tabObj.trackMeta.title.trim()) {
         titleEl.textContent = tabObj.trackMeta.title;
+        const titleWrapper = titleEl.closest('.scroll-wrapper');
+        if (titleWrapper) titleWrapper.dataset.scrollBound = 'false';
       }
-      if (artistEl && tabObj.trackMeta.artist && !artistEl.textContent.startsWith(tabObj.trackMeta.artist)) {
+      if (artistEl && tabObj.trackMeta.artist && artistEl.textContent.trim() !== tabObj.trackMeta.artist.trim()) {
         artistEl.textContent = tabObj.trackMeta.artist;
+        const artistWrapper = artistEl.closest('.scroll-wrapper');
+        if (artistWrapper) artistWrapper.dataset.scrollBound = 'false';
       }
       if (artImg && tabObj.trackMeta.artwork && artImg.src !== tabObj.trackMeta.artwork) {
         artImg.src = tabObj.trackMeta.artwork;
@@ -242,24 +241,18 @@ document.addEventListener('DOMContentLoaded', () => {
         if (currentIconIsPause !== tabObj.isPlaying) {
           playBtn.title = tabObj.isPlaying ? 'Pause' : 'Play';
           playBtn.innerHTML = '';
-          const playSvg = tabObj.isPlaying
-            ? '<svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor"><rect x="5" y="4" width="4" height="16" rx="1"></rect><rect x="15" y="4" width="4" height="16" rx="1"></rect></svg>'
-            : '<svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor"><polygon points="6 4 20 12 6 20 6 4"></polygon></svg>';
-          playBtn.appendChild(createSVGElement(playSvg));
+          playBtn.appendChild(createSVGElement(tabObj.isPlaying ? SVG_ICONS.PAUSE : SVG_ICONS.PLAY));
         }
       }
 
-      // Mute Button (16px Icon)
+      // Mute Button Update
       const muteBtn = row.querySelector('.mute-btn');
       const volRange = row.querySelector('.vol-range');
       if (muteBtn && !isMuteClickLockActive) {
         muteBtn.classList.toggle('is-muted', primaryMedia.muted);
         muteBtn.title = primaryMedia.muted ? 'Unmute' : 'Mute';
         muteBtn.innerHTML = '';
-        const muteSvg = primaryMedia.muted
-          ? '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="1" y1="1" x2="23" y2="23"></line><path d="M9 9v6a1 1 0 0 0 1 1h4l5 5V4L15 9H9z"></path></svg>'
-          : '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon><path d="M19.07 4.93a10 10 0 0 1 0 14.14M15.54 8.46a5 5 0 0 1 0 7.07"></path></svg>';
-        muteBtn.appendChild(createSVGElement(muteSvg));
+        muteBtn.appendChild(createSVGElement(primaryMedia.muted ? SVG_ICONS.MUTE : SVG_ICONS.UNMUTE));
       }
       if (volRange && !volRange.matches(':focus') && !isMuteClickLockActive) {
         volRange.value = primaryMedia.muted ? '0' : (primaryMedia.volume !== undefined ? primaryMedia.volume : '1');
@@ -281,25 +274,21 @@ document.addEventListener('DOMContentLoaded', () => {
 
     const row = document.createElement('div');
     row.className = `media-item-row ${isPlaying ? 'is-playing' : ''}`;
-    row.dataset.tabId = tabId;
-    row.dataset.preMuteVolume = (primaryMedia.volume !== undefined && primaryMedia.volume > 0) ? primaryMedia.volume.toString() : '1';
+    row.dataset.tabId = tabId.toString();
 
-    // 1. Top Section: Photo on Left + (Title, Artist, Volume & Speed) Beside Photo
+    // 1. Top Section: Artwork on Left + (Title, Artist, Volume & Speed) Beside Artwork
     const header = document.createElement('div');
     header.className = 'tab-header';
 
-    // 80px Cover Artwork
     const artImg = document.createElement('img');
     artImg.className = 'track-artwork';
-    artImg.src = trackMeta.artwork || tabFavIconUrl || '../icons/icon64.png';
-    artImg.alt = 'Jump to Tab';
+    artImg.src = trackMeta.artwork || tabFavIconUrl || '../icons/icon128.png';
     artImg.title = 'Click to jump to tab ↗';
-    artImg.onerror = () => { artImg.src = '../icons/icon64.png'; };
+    artImg.onerror = () => { artImg.src = '../icons/icon128.png'; };
     artImg.addEventListener('click', () => {
       chrome.runtime.sendMessage({ action: 'focusTab', targetTabId: tabId });
     });
 
-    // Right Column Beside Photo
     const metaGroup = document.createElement('div');
     metaGroup.className = 'meta-group';
 
@@ -338,10 +327,7 @@ document.addEventListener('DOMContentLoaded', () => {
     const muteBtn = document.createElement('button');
     muteBtn.className = `btn-secondary mute-btn ${primaryMedia.muted ? 'is-muted' : ''}`;
     muteBtn.title = primaryMedia.muted ? 'Unmute' : 'Mute';
-    const muteSvg = primaryMedia.muted
-      ? '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="1" y1="1" x2="23" y2="23"></line><path d="M9 9v6a1 1 0 0 0 1 1h4l5 5V4L15 9H9z"></path></svg>'
-      : '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon><path d="M19.07 4.93a10 10 0 0 1 0 14.14M15.54 8.46a5 5 0 0 1 0 7.07"></path></svg>';
-    muteBtn.appendChild(createSVGElement(muteSvg));
+    muteBtn.appendChild(createSVGElement(primaryMedia.muted ? SVG_ICONS.MUTE : SVG_ICONS.UNMUTE));
 
     const volRange = document.createElement('input');
     volRange.type = 'range';
@@ -372,10 +358,7 @@ document.addEventListener('DOMContentLoaded', () => {
       animateVolumeSlider(volRange, targetVolume, 220);
 
       muteBtn.innerHTML = '';
-      const newMuteSvg = nextMutedState
-        ? '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="1" y1="1" x2="23" y2="23"></line><path d="M9 9v6a1 1 0 0 0 1 1h4l5 5V4L15 9H9z"></path></svg>'
-        : '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon><path d="M19.07 4.93a10 10 0 0 1 0 14.14M15.54 8.46a5 5 0 0 1 0 7.07"></path></svg>';
-      muteBtn.appendChild(createSVGElement(newMuteSvg));
+      muteBtn.appendChild(createSVGElement(nextMutedState ? SVG_ICONS.MUTE : SVG_ICONS.UNMUTE));
 
       if (nextMutedState) {
         chrome.runtime.sendMessage({ action: 'controlMedia', targetTabId: tabId, command: 'toggleMute' });
@@ -401,7 +384,6 @@ document.addEventListener('DOMContentLoaded', () => {
     volGroup.appendChild(muteBtn);
     volGroup.appendChild(volRange);
 
-    // Right-Justified Speed Dropdown Menu
     const speedSelect = document.createElement('select');
     speedSelect.className = 'speed-select';
     speedSelect.title = 'Playback Speed';
@@ -438,7 +420,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
     row.appendChild(header);
 
-    // 2. Bottom Row: Media Playback Controls (Prev, Play, Next) INLINE with Duration Seek Bar Slider + Time Text
+    // 2. Bottom Row: Playback Controls (Prev, Play, Next) + Duration Seek Bar
     const bottomRow = document.createElement('div');
     bottomRow.className = 'controls-bottom-inline';
 
@@ -448,7 +430,7 @@ document.addEventListener('DOMContentLoaded', () => {
     const prevBtn = document.createElement('button');
     prevBtn.className = 'btn-secondary';
     prevBtn.title = 'Previous Track';
-    prevBtn.appendChild(createSVGElement('<svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor"><polygon points="19 20 9 12 19 4 19 20"></polygon><line x1="5" y1="19" x2="5" y2="5" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"></line></svg>'));
+    prevBtn.appendChild(createSVGElement(SVG_ICONS.PREV));
     prevBtn.addEventListener('click', () => {
       chrome.runtime.sendMessage({
         action: 'controlMedia',
@@ -460,22 +442,16 @@ document.addEventListener('DOMContentLoaded', () => {
     const playBtn = document.createElement('button');
     playBtn.className = 'btn-icon play-btn';
     playBtn.title = isPlaying ? 'Pause' : 'Play';
-    const playSvg = isPlaying
-      ? '<svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor"><rect x="5" y="4" width="4" height="16" rx="1"></rect><rect x="15" y="4" width="4" height="16" rx="1"></rect></svg>'
-      : '<svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor"><polygon points="6 4 20 12 6 20 6 4"></polygon></svg>';
-    playBtn.appendChild(createSVGElement(playSvg));
+    playBtn.appendChild(createSVGElement(isPlaying ? SVG_ICONS.PAUSE : SVG_ICONS.PLAY));
 
-    // Lock optimistic play state to prevent background polling state bounce
+    // Lock optimistic play state to prevent background polling bounce
     playBtn.addEventListener('click', () => {
       row.dataset.userClickTime = Date.now().toString();
 
       const nextPlayingState = !row.classList.contains('is-playing');
       row.classList.toggle('is-playing', nextPlayingState);
       playBtn.innerHTML = '';
-      const newPlaySvg = nextPlayingState
-        ? '<svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor"><rect x="5" y="4" width="4" height="16" rx="1"></rect><rect x="15" y="4" width="4" height="16" rx="1"></rect></svg>'
-        : '<svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor"><polygon points="6 4 20 12 6 20 6 4"></polygon></svg>';
-      playBtn.appendChild(createSVGElement(newPlaySvg));
+      playBtn.appendChild(createSVGElement(nextPlayingState ? SVG_ICONS.PAUSE : SVG_ICONS.PLAY));
 
       chrome.runtime.sendMessage({
         action: 'controlMedia',
@@ -487,7 +463,7 @@ document.addEventListener('DOMContentLoaded', () => {
     const nextBtn = document.createElement('button');
     nextBtn.className = 'btn-secondary';
     nextBtn.title = 'Next Track';
-    nextBtn.appendChild(createSVGElement('<svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor"><polygon points="5 4 15 12 5 20 5 4"></polygon><line x1="19" y1="5" x2="19" y2="19" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"></line></svg>'));
+    nextBtn.appendChild(createSVGElement(SVG_ICONS.NEXT));
     nextBtn.addEventListener('click', () => {
       chrome.runtime.sendMessage({
         action: 'controlMedia',
@@ -536,6 +512,18 @@ document.addEventListener('DOMContentLoaded', () => {
     return row;
   }
 
-  // Snappy 400ms polling for live progress updates
-  setInterval(loadMediaTabs, 400);
+  // Request live media status from background script (Background responds in 0ms via in-memory cache)
+  function refreshMediaList() {
+    chrome.runtime.sendMessage({ action: 'getAllMedia' }, (response) => {
+      if (chrome.runtime.lastError) return;
+      updatePopupView(response);
+    });
+  }
+
+  refreshMediaList();
+  const pollInterval = setInterval(refreshMediaList, 300);
+
+  window.addEventListener('unload', () => {
+    clearInterval(pollInterval);
+  });
 });

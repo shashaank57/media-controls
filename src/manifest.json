@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "Media Controls",
   "version": "1.0.1",
-  "description": "Centralized browser hub to control audio/video playback, speed, volume boost, and Picture-in-Picture across all open tabs.",
+  "description": "Centralized browser hub to control audio/video playback, speed, volume, and track navigation across open tabs.",
   "permissions": [
     "tabs",
     "activeTab",
@@ -43,14 +43,7 @@
       "48": "icons/icon48.png",
       "64": "icons/icon64.png",
       "128": "icons/icon128.png"
-    },
-    "theme_icons": [
-      {
-        "light": "icons/icon32.png",
-        "dark": "icons/icon32.png",
-        "size": 32
-      }
-    ]
+    }
   },
   "commands": {
     "toggle-play-pause": {

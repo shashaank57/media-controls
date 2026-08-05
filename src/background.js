@@ -1,20 +1,19 @@
 // Background Service Worker for Global Browser Media Controller
 
-const recentlyPlayedMap = new Map(); // tabId -> mediaInfo
+const recentlyPlayedMap = new Map(); // tabId -> TabMediaState
+let inMemoryCachedTabs = []; // Fast 0ms in-memory cache for instant popup load
 
-// Handle extension installation
-chrome.runtime.onInstalled.addListener(() => {
-  chrome.storage.local.get(['globalSpeed', 'globalVolume', 'hotkeysEnabled'], (data) => {
-    const defaults = {
-      globalSpeed: data.globalSpeed || 1.0,
-      globalVolume: data.globalVolume || 1.0,
-      hotkeysEnabled: data.hotkeysEnabled !== undefined ? data.hotkeysEnabled : true
-    };
-    chrome.storage.local.set(defaults);
-  });
+// Hydrate in-memory cache immediately from storage on Service Worker startup
+chrome.storage.local.get(['cachedMediaTabs'], (data) => {
+  if (data.cachedMediaTabs && data.cachedMediaTabs.length > 0) {
+    inMemoryCachedTabs = data.cachedMediaTabs;
+    data.cachedMediaTabs.forEach((t) => {
+      recentlyPlayedMap.set(t.tabId, t);
+    });
+  }
 });
 
-// Detect App Category / Platform Name
+// Detect App Category / Platform Name from Tab URL
 function getAppCategory(url) {
   if (!url) return { key: 'other', name: 'Web Player', icon: '../icons/icon16.png' };
   
@@ -46,37 +45,46 @@ function getAppCategory(url) {
   }
 }
 
-// Query all tabs and retrieve active/recently played media status
+// Send message to tab with timeout guard so background tabs never block extension response
+function sendMessageWithTimeout(tabId, message, timeoutMs = 300) {
+  return new Promise((resolve) => {
+    let timer = setTimeout(() => resolve(null), timeoutMs);
+    chrome.tabs.sendMessage(tabId, message).then((res) => {
+      clearTimeout(timer);
+      resolve(res);
+    }).catch(() => {
+      clearTimeout(timer);
+      resolve(null);
+    });
+  });
+}
+
+// Query all open tabs concurrently in parallel
 async function getAllMediaTabs() {
   const tabs = await chrome.tabs.query({});
   const currentTabIds = new Set(tabs.map((t) => t.id));
   
-  // Clean up closed tabs from recentlyPlayedMap
+  // Clean up closed tabs from memory
   for (const tabId of recentlyPlayedMap.keys()) {
     if (!currentTabIds.has(tabId)) {
       recentlyPlayedMap.delete(tabId);
     }
   }
 
-  const mediaTabs = [];
+  const validTabs = tabs.filter(t => t.url && !t.url.startsWith('chrome://') && !t.url.startsWith('about:'));
 
-  for (const tab of tabs) {
-    if (!tab.url || tab.url.startsWith('chrome://') || tab.url.startsWith('about:')) {
-      continue;
-    }
+  const tabPromises = validTabs.map(async (tab) => {
+    const existingRecord = recentlyPlayedMap.get(tab.id);
+    const isKnownMusicSite = tab.url.includes('music.youtube.com') || tab.url.includes('spotify.com') || tab.url.includes('soundcloud.com');
 
     try {
-      const response = await chrome.tabs.sendMessage(tab.id, { action: 'getMediaInfo' }).catch(() => null);
+      const response = await sendMessageWithTimeout(tab.id, { action: 'getMediaInfo' }, 300);
       
-      const appInfo = getAppCategory(tab.url);
-      const isKnownMusicSite = tab.url.includes('music.youtube.com') || tab.url.includes('spotify.com') || tab.url.includes('soundcloud.com');
-
-      if (response && (response.hasMedia || isKnownMusicSite || recentlyPlayedMap.has(tab.id))) {
+      if (response && (response.hasMedia || isKnownMusicSite || existingRecord)) {
         const mediaList = response.mediaList || [];
-        const isPlaying = mediaList.some((m) => m.isPlaying);
+        const isPlaying = mediaList.some((m) => m.isPlaying) || tab.audible;
 
-        const existingRecord = recentlyPlayedMap.get(tab.id) || {};
-        const trackMeta = (response.trackMeta && response.trackMeta.title) ? response.trackMeta : (existingRecord.trackMeta || {});
+        const trackMeta = (response.trackMeta && response.trackMeta.title) ? response.trackMeta : (existingRecord?.trackMeta || {});
 
         const tabData = {
           tabId: tab.id,
@@ -85,43 +93,64 @@ async function getAllMediaTabs() {
           url: tab.url,
           audible: tab.audible,
           isPlaying: isPlaying,
-          appCategory: appInfo,
+          appCategory: getAppCategory(tab.url),
           trackMeta: trackMeta,
           media: mediaList.length > 0 ? mediaList : [{ isPlaying: false, currentTime: 0, duration: 0, volume: 1, muted: false, playbackRate: 1 }],
-          lastPlayedTimestamp: isPlaying ? Date.now() : (existingRecord.lastPlayedTimestamp || 0)
+          lastPlayedTimestamp: isPlaying ? Date.now() : (existingRecord?.lastPlayedTimestamp || 0)
         };
 
         if (isPlaying || tabData.lastPlayedTimestamp > 0) {
           recentlyPlayedMap.set(tab.id, tabData);
         }
 
-        mediaTabs.push(tabData);
+        return tabData;
+      }
+
+      // Fallback for throttled background tabs: maintain existing record so card count never drops
+      if (!response && (existingRecord || (isKnownMusicSite && tab.audible))) {
+        if (existingRecord) {
+          return existingRecord;
+        }
       }
     } catch (e) {
-      // Content script not ready
+      if (existingRecord) {
+        return existingRecord;
+      }
     }
-  }
-
-  // STABLE Deterministic Sort: Never swap spots on open!
-  mediaTabs.sort((a, b) => {
-    if (a.isPlaying !== b.isPlaying) return a.isPlaying ? -1 : 1;
-    if (a.lastPlayedTimestamp !== b.lastPlayedTimestamp) return b.lastPlayedTimestamp - a.lastPlayedTimestamp;
-    return a.tabId - b.tabId; // Stable tie-breaker by tab ID!
+    return null;
   });
 
-  // Store in local storage for instant 0ms popup load
+  const results = await Promise.all(tabPromises);
+  const mediaTabs = results.filter(Boolean);
+
+  // STABLE Deterministic Sort by Tab ID (Matches natural tab bar order, zero position jumping!)
+  mediaTabs.sort((a, b) => a.tabId - b.tabId);
+
+  // Update in-memory & persistent storage cache
+  inMemoryCachedTabs = mediaTabs;
   chrome.storage.local.set({ cachedMediaTabs: mediaTabs });
 
   return mediaTabs;
 }
 
+// Proactively populate cache on startup & tab updates
+getAllMediaTabs();
+
 // Handle messaging from popup UI or content scripts
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
-  if (message.action === 'getAllMediaTabs') {
-    getAllMediaTabs().then((mediaTabs) => {
-      sendResponse({ mediaTabs });
-    });
-    return true; // Async channel
+  if (message.action === 'getAllMedia' || message.action === 'getAllMediaTabs') {
+    // If we have cached tabs in memory, respond INSTANTLY (0ms response)
+    if (inMemoryCachedTabs.length > 0) {
+      sendResponse({ mediaTabs: inMemoryCachedTabs });
+      getAllMediaTabs(); // Asynchronously refresh for next poll
+    } else {
+      // First run: query live and respond
+      getAllMediaTabs().then((mediaTabs) => {
+        sendResponse({ mediaTabs });
+      });
+      return true; // Async channel
+    }
+    return false;
   }
 
   if (message.action === 'controlMedia') {
