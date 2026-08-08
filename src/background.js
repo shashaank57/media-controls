@@ -3,12 +3,22 @@
 const recentlyPlayedMap = new Map(); // tabId -> TabMediaState
 let inMemoryCachedTabs = []; // Fast 0ms in-memory cache for instant popup load
 
+// Dedicated Media Hubs regex (sites whose main purpose is media playback)
+const DEDICATED_MEDIA_DOMAINS = /youtube|spotify|soundcloud|twitch|vimeo|netflix|hulu|disney|apple|deezer|pandora|bandcamp|audible/i;
+
+function isDedicatedMediaSite(url) {
+  if (!url) return false;
+  return DEDICATED_MEDIA_DOMAINS.test(url);
+}
+
 // Hydrate in-memory cache immediately from storage on Service Worker startup
 chrome.storage.local.get(['cachedMediaTabs'], (data) => {
   if (data.cachedMediaTabs && data.cachedMediaTabs.length > 0) {
     inMemoryCachedTabs = data.cachedMediaTabs;
     data.cachedMediaTabs.forEach((t) => {
-      recentlyPlayedMap.set(t.tabId, t);
+      if (isDedicatedMediaSite(t.url)) {
+        recentlyPlayedMap.set(t.tabId, t);
+      }
     });
   }
 });
@@ -63,6 +73,7 @@ function sendMessageWithTimeout(tabId, message, timeoutMs = 300) {
 async function getAllMediaTabs() {
   const tabs = await chrome.tabs.query({});
   const currentTabIds = new Set(tabs.map((t) => t.id));
+  const now = Date.now();
   
   // Clean up closed tabs from memory
   for (const tabId of recentlyPlayedMap.keys()) {
@@ -74,15 +85,29 @@ async function getAllMediaTabs() {
   const validTabs = tabs.filter(t => t.url && !t.url.startsWith('chrome://') && !t.url.startsWith('about:'));
 
   const tabPromises = validTabs.map(async (tab) => {
+    const isDedicated = isDedicatedMediaSite(tab.url);
     const existingRecord = recentlyPlayedMap.get(tab.id);
-    const isKnownMusicSite = tab.url.includes('music.youtube.com') || tab.url.includes('spotify.com') || tab.url.includes('soundcloud.com');
 
     try {
       const response = await sendMessageWithTimeout(tab.id, { action: 'getMediaInfo' }, 300);
-      
-      if (response && (response.hasMedia || isKnownMusicSite || existingRecord)) {
+      const now = Date.now();
+
+      if (response && response.hasMedia) {
         const mediaList = response.mediaList || [];
-        const isPlaying = mediaList.some((m) => m.isPlaying) || tab.audible;
+        let isPlaying = mediaList.some((m) => m.isPlaying) || tab.audible;
+        const hasMediaSession = !!(response.trackMeta && response.trackMeta.title && response.trackMeta.title !== tab.title);
+
+        // Respect optimistic user toggle lock (2200ms) so slow React DOM updates don't flicker UI state
+        if (existingRecord && existingRecord.isPlayingLockUntil && now < existingRecord.isPlayingLockUntil) {
+          isPlaying = existingRecord.isPlaying;
+        }
+
+        // General Web Apps (zip.com, Google, eBay, MaintainX, news, etc.):
+        // MUST be actively playing OR have active MediaSession metadata!
+        if (!isDedicated && !isPlaying && !hasMediaSession) {
+          recentlyPlayedMap.delete(tab.id);
+          return null;
+        }
 
         const trackMeta = (response.trackMeta && response.trackMeta.title) ? response.trackMeta : (existingRecord?.trackMeta || {});
 
@@ -93,28 +118,27 @@ async function getAllMediaTabs() {
           url: tab.url,
           audible: tab.audible,
           isPlaying: isPlaying,
+          isPlayingLockUntil: existingRecord?.isPlayingLockUntil || 0,
+          isDedicated: isDedicated,
           appCategory: getAppCategory(tab.url),
           trackMeta: trackMeta,
           media: mediaList.length > 0 ? mediaList : [{ isPlaying: false, currentTime: 0, duration: 0, volume: 1, muted: false, playbackRate: 1 }],
           lastPlayedTimestamp: isPlaying ? Date.now() : (existingRecord?.lastPlayedTimestamp || 0)
         };
 
-        if (isPlaying || tabData.lastPlayedTimestamp > 0) {
-          recentlyPlayedMap.set(tab.id, tabData);
-        }
-
+        recentlyPlayedMap.set(tab.id, tabData);
         return tabData;
-      }
-
-      // Fallback for throttled background tabs: maintain existing record so card count never drops
-      if (!response && (existingRecord || (isKnownMusicSite && tab.audible))) {
-        if (existingRecord) {
-          return existingRecord;
+      } else {
+        // Tab has no active media elements: prune unless dedicated media site with active playing state
+        if (!isDedicated || !tab.audible) {
+          recentlyPlayedMap.delete(tab.id);
         }
       }
     } catch (e) {
-      if (existingRecord) {
+      if (isDedicated && existingRecord) {
         return existingRecord;
+      } else {
+        recentlyPlayedMap.delete(tab.id);
       }
     }
     return null;
@@ -163,6 +187,8 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
             rec.isPlaying = !rec.isPlaying;
             rec.lastPlayedTimestamp = Date.now();
           }
+          const timeStr = `${new Date().toLocaleTimeString()}.${String(Date.now() % 1000).padStart(3, '0')}`;
+          console.log(`[GMC-BG @ ${timeStr}] controlMedia executed -> command: "${command}" | tabId: ${targetTabId} | newIsPlaying: ${rec?.isPlaying}`);
           sendResponse(res || { success: true });
         })
         .catch((err) => sendResponse({ success: false, error: err.message }));
@@ -176,6 +202,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         if (tab && tab.windowId) {
           chrome.windows.update(tab.windowId, { focused: true });
         }
+        chrome.tabs.sendMessage(message.targetTabId, { action: 'scrollToMedia', targetIndex: message.targetIndex || 0 }).catch(() => {});
         sendResponse({ success: true });
       });
       return true;

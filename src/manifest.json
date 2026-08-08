@@ -3,6 +3,7 @@
   "name": "Media Controls",
   "version": "1.0.1",
   "description": "Centralized browser hub to control audio/video playback, speed, volume, and track navigation across open tabs.",
+  "homepage_url": "https://github.com/shashaank57/media-controls",
   "permissions": [
     "tabs",
     "activeTab",

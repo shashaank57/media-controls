@@ -496,3 +496,118 @@ input[type="range"]::-moz-range-thumb {
 .hidden {
   display: none !important;
 }
+
+/* Header Action Items */
+.header-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.header-icon-link {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 6px;
+  color: #8b949e;
+  background-color: #21262d;
+  border: 1px solid #30363d;
+  text-decoration: none;
+  transition: all 0.15s ease;
+}
+
+.header-icon-link:hover {
+  color: #f0f6fc;
+  border-color: #8b949e;
+  background-color: #30363d;
+}
+
+.header-icon-link.kofi-header-icon:hover {
+  color: #ff5e5b;
+  border-color: #ff5e5b;
+  background-color: rgba(255, 94, 91, 0.1);
+}
+
+/* Full-Width Split Footer Bar with Hover Text Reveal */
+.footer-bar {
+  padding: 8px 14px;
+  background-color: #161b22;
+  border-top: 1px solid #21262d;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  position: sticky;
+  bottom: 0;
+  z-index: 10;
+  height: 42px;
+  min-height: 42px;
+}
+
+.footer-btn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex: 1;
+  height: 30px;
+  padding: 0 10px;
+  border-radius: 8px;
+  font-size: 11px;
+  font-weight: 500;
+  text-decoration: none;
+  transition: all 0.25s cubic-bezier(0.4, 0, 0.2, 1);
+  cursor: pointer;
+  border: 1px solid transparent;
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+.footer-btn svg {
+  flex-shrink: 0;
+}
+
+.footer-btn span {
+  max-width: 0;
+  opacity: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  display: inline-block;
+  transition: max-width 0.25s cubic-bezier(0.4, 0, 0.2, 1), opacity 0.2s ease, margin 0.2s ease;
+  margin-left: 0;
+}
+
+.footer-btn:hover span {
+  max-width: 140px;
+  opacity: 1;
+  margin-left: 6px;
+}
+
+.support-btn {
+  background-color: #21262d;
+  color: #8b949e;
+  border-color: #30363d;
+}
+
+.support-btn:hover {
+  background-color: #30363d;
+  color: #f0f6fc;
+  border-color: #8b949e;
+}
+
+.kofi-btn {
+  background-color: rgba(255, 94, 91, 0.1);
+  color: #ff5e5b;
+  border-color: rgba(255, 94, 91, 0.25);
+}
+
+.kofi-btn:hover {
+  background-color: #ff5e5b;
+  color: #ffffff;
+  border-color: #ff5e5b;
+  box-shadow: 0 0 10px rgba(255, 94, 91, 0.3);
+}
+
+
+

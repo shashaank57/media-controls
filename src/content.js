@@ -2,14 +2,35 @@
 (function () {
   let audioCtxMap = new WeakMap();
   let cachedMetadata = { title: '', artist: '', artwork: '' };
+  
+  let lastSCTimeValue = -1;
+  let lastSCTimeCheckMs = 0;
+  let scTimelineAdvancing = false;
 
-  // Helper to identify and ignore Captchas, tracking pixels, hover preview clips, voice search & UI sound effects
+  // Listen to native DOM play/pause media events for 0ms ground truth
+  let lastNativeMediaPauseMs = 0;
+  let lastNativeMediaPlayMs = 0;
+
+  document.addEventListener('pause', (e) => {
+    if (e.target && (e.target.tagName === 'AUDIO' || e.target.tagName === 'VIDEO')) {
+      lastNativeMediaPauseMs = Date.now();
+    }
+  }, true);
+
+  document.addEventListener('play', (e) => {
+    if (e.target && (e.target.tagName === 'AUDIO' || e.target.tagName === 'VIDEO')) {
+      lastNativeMediaPlayMs = Date.now();
+    }
+  }, true);
+
+  // Helper to identify and ignore Captchas, tracking pixels, hover preview clips, voice search, muted background loops & UI sound effects
   function isCaptchaOrTrackingMedia(el) {
     if (!el) return true;
 
     const src = (el.currentSrc || el.src || '').toLowerCase();
     const className = (el.className || '').toString().toLowerCase();
     const id = (el.id || '').toLowerCase();
+    const hasMediaSession = !!(navigator.mediaSession && navigator.mediaSession.metadata && navigator.mediaSession.metadata.title);
 
     // 1. Check URL patterns (reCAPTCHA, hCaptcha, Google Captcha, analytics, doubleclick, voice/tts clips)
     if (src.includes('recaptcha') || src.includes('hcaptcha') || src.includes('captcha') || src.includes('doubleclick') || src.includes('analytics') || src.includes('google.com/speech') || src.includes('tts')) {
@@ -48,8 +69,14 @@
     }
 
     // 5. Ignore short audio clips & UI sound effects (<= 5.0 seconds duration without MediaSession metadata)
-    const hasMediaSession = !!(navigator.mediaSession && navigator.mediaSession.metadata && navigator.mediaSession.metadata.title);
-    if (el.duration > 0 && el.duration <= 5.0 && !hasMediaSession) {
+    if (el.tagName.toLowerCase() === 'audio' && el.duration > 0 && el.duration <= 5.0 && !hasMediaSession) {
+      return true;
+    }
+
+    // 6. Ignore muted looping background videos (cover images, hero video loops, ambient design backgrounds)
+    const isMutedLoop = el.muted && (el.loop || el.getAttribute('loop') !== null) && !el.controls;
+    const isCoverBgClass = className.includes('cover') || className.includes('bg-video') || className.includes('hero-video') || className.includes('background') || className.includes('ambient');
+    if ((isMutedLoop || (el.muted && isCoverBgClass && !el.controls)) && !hasMediaSession) {
       return true;
     }
 
@@ -97,7 +124,7 @@
       const titleEl = document.querySelector('h1.ytd-watch-metadata yt-formatted-string, h1.title');
       if (titleEl && titleEl.textContent) title = titleEl.textContent.trim();
     }
-    // SoundCloud (Precise Bottom Player Bar Primary Extraction)
+    // SoundCloud (EXCLUSIVELY from Sticky Bottom Player Bar .playControls)
     else if (host.includes('soundcloud.com')) {
       const scBar = document.querySelector('.playControls');
       if (scBar) {
@@ -125,23 +152,6 @@
           }
         }
       }
-
-      // Fallback to Page Hero Section if bottom bar is unpopulated
-      if (!title || title === document.title) {
-        const heroTitleEl = document.querySelector('.soundTitle__titleHeroContainer h1 span, .fullHero__title .soundTitle__title span');
-        const heroArtistEl = document.querySelector('.soundTitle__usernameHero a, .fullHero__title .soundTitle__username a');
-        const heroArtEl = document.querySelector('.fullHero__artwork span.sc-artwork, .listenArtworkWrapper span.sc-artwork');
-
-        if (heroTitleEl && heroTitleEl.textContent) title = heroTitleEl.textContent.trim();
-        if (heroArtistEl && heroArtistEl.textContent) artist = heroArtistEl.textContent.trim();
-        if (heroArtEl && !artwork) {
-          const bgStyle = heroArtEl.style.backgroundImage || window.getComputedStyle(heroArtEl).backgroundImage;
-          const match = bgStyle ? bgStyle.match(/url\(['"]?(.*?)['"]?\)/) : null;
-          if (match && match[1]) {
-            artwork = match[1].replace(/-t\d+x\d+\./, '-t500x500.');
-          }
-        }
-      }
     }
 
     // Clean up title (strip site suffixes)
@@ -164,7 +174,7 @@
     };
   }
 
-  // Find all real video and audio elements (Strict filtering for general web apps like Google, eBay, MaintainX)
+  // Find all real video and audio elements
   function getMediaElements() {
     const mediaNodes = Array.from(document.querySelectorAll('video, audio'));
     
@@ -176,7 +186,7 @@
     });
 
     const host = window.location.hostname;
-    const isMediaSite = /youtube|spotify|soundcloud|twitch|vimeo|netflix|hulu|disney|apple|deezer|pandora|bandcamp|drive\.google|photos\.google/i.test(host);
+    const isDedicated = /youtube|spotify|soundcloud|twitch|vimeo|netflix|hulu|disney|apple|deezer|pandora|bandcamp|audible/i.test(host);
     const hasSCPlayerBar = host.includes('soundcloud.com') && !!document.querySelector('.playControls, .playbackSoundBadge');
 
     return mediaNodes.filter((m) => {
@@ -185,16 +195,11 @@
       const isPlaying = !m.paused && !m.ended;
       const isMediaSessionActive = !!(navigator.mediaSession && navigator.mediaSession.metadata && navigator.mediaSession.metadata.title);
 
-      // Dedicated media platforms (YouTube, Spotify, SoundCloud, Twitch, Netflix, etc.)
-      if (isMediaSite || hasSCPlayerBar) {
+      if (isDedicated || hasSCPlayerBar) {
         return !!(m.src || m.currentSrc || m.duration > 0 || isPlaying || isMediaSessionActive);
       }
 
-      // General web apps & non-media sites (Google Search, eBay, MaintainX, Amazon, etc.):
-      // Media MUST be actively playing AND have duration > 5s or controls or MediaSession metadata.
-      // Strictly ignores all 0-4s clips, voice search prompts, and dormant background audio elements.
-      const hasValidDuration = (m.duration > 5.0) || (m.currentTime > 5.0) || isNaN(m.duration) || m.controls;
-      return (isPlaying && hasValidDuration) || isMediaSessionActive;
+      return isPlaying || isMediaSessionActive;
     });
   }
 
@@ -248,11 +253,11 @@
       if (btn) { btn.click(); return true; }
     }
 
-    // SoundCloud Track Skip Controls
+    // SoundCloud Track Skip Controls (STRICTLY scoped to .playControls)
     if (host.includes('soundcloud.com')) {
       const selector = direction === 'next'
-        ? 'button.playControls__next, .skipControl__next, button.skipControl__next'
-        : 'button.playControls__prev, .skipControl__previous, button.skipControl__previous';
+        ? '.playControls button.playControls__next, .playControls .skipControl__next'
+        : '.playControls button.playControls__prev, .playControls .skipControl__previous';
       const btn = document.querySelector(selector);
       if (btn) { btn.click(); return true; }
     }
@@ -284,12 +289,11 @@
         break;
 
       case 'togglePlay':
-        // Try SoundCloud UI Play Control first
         if (host.includes('soundcloud.com')) {
-          const scPlayBtn = document.querySelector('.soundTitle__playButton a, a.sc-button-play, button.playControl, .playControl');
+          const scPlayBtn = document.querySelector('.playControls button.playControls__play, .playControls .playControl');
           if (scPlayBtn) {
             scPlayBtn.click();
-            break;
+            return { success: true }; // CRITICAL: Stop execution so duplicate media.play()/pause() fallback never conflicts!
           }
         }
         if (media) {
@@ -359,30 +363,58 @@
   chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     if (msg.action === 'getMediaInfo') {
       const elements = getMediaElements();
-      const hasMedia = elements.length > 0;
       const trackMeta = getTrackMetadata();
 
-      // Check SoundCloud DOM progressbar & play button state
+      // Check SoundCloud DOM progressbar & play button state (STRICTLY scoped inside .playControls)
       const isSoundCloud = window.location.hostname.includes('soundcloud.com');
+      const hasSCPlayerBar = isSoundCloud && !!document.querySelector('.playControls');
       let scMax = 0, scNow = 0, scPlaying = false;
 
       if (isSoundCloud) {
-        const scProgress = document.querySelector('.playbackTimeline__progressWrapper, [role="progressbar"]');
+        const scProgress = document.querySelector('.playControls .playbackTimeline__progressWrapper, .playControls [role="progressbar"]');
         if (scProgress) {
           scMax = parseFloat(scProgress.getAttribute('aria-valuemax')) || 0;
           scNow = parseFloat(scProgress.getAttribute('aria-valuenow')) || 0;
         }
-        const scPlayBtn = document.querySelector('.playControl.playing, button.playControls__play.playing, .soundTitle__playButtonHero .sc-button-pause');
-        if (scPlayBtn) {
-          scPlaying = true;
+
+        // Track timeline progress to detect real audio playback vs frozen pause
+        const nowMs = Date.now();
+        if (lastSCTimeValue >= 0 && scNow > lastSCTimeValue) {
+          scTimelineAdvancing = true;
+        } else if (scNow === lastSCTimeValue && (nowMs - lastSCTimeCheckMs) > 800) {
+          scTimelineAdvancing = false;
+        }
+        lastSCTimeValue = scNow;
+        lastSCTimeCheckMs = nowMs;
+
+        // Check MediaSession API ground truth first
+        if (navigator.mediaSession && navigator.mediaSession.playbackState) {
+          scPlaying = navigator.mediaSession.playbackState === 'playing';
+        } else {
+          // Fallback to timeline advancement
+          scPlaying = scTimelineAdvancing;
+        }
+
+        // Check recent native media pause event (within last 3s)
+        if (lastNativeMediaPauseMs > lastNativeMediaPlayMs && (nowMs - lastNativeMediaPauseMs) < 3000) {
+          scPlaying = false;
         }
       }
 
-      const mediaList = elements.map((m, index) => {
+      const hasMedia = elements.length > 0 || hasSCPlayerBar;
+
+      let mediaList = elements.map((m, index) => {
         const boostObj = audioCtxMap.get(m);
         const dur = (Number.isFinite(m.duration) && m.duration > 0) ? m.duration : scMax;
         const curTime = (m.currentTime && m.currentTime > 0) ? m.currentTime : scNow;
-        const playingState = isSoundCloud ? (scPlaying || (!m.paused && !m.ended)) : (!m.paused && !m.ended);
+
+        // Ground truth: If native audio element m is present, use m.paused; else scPlaying
+        let playingState = false;
+        if (m && typeof m.paused === 'boolean') {
+          playingState = !m.paused && !m.ended && m.currentTime > 0;
+        } else {
+          playingState = scPlaying;
+        }
 
         return {
           index,
@@ -402,6 +434,26 @@
         };
       });
 
+      // Synthetic SoundCloud Player fallback if DOM audio element hasn't instantiated yet
+      if (mediaList.length === 0 && hasSCPlayerBar) {
+        mediaList = [{
+          index: 0,
+          type: 'audio',
+          src: '',
+          isPlaying: scPlaying,
+          currentTime: scNow,
+          duration: scMax,
+          volume: 1.0,
+          muted: false,
+          playbackRate: 1.0,
+          boostLevel: 1.0,
+          isPiP: false,
+          trackTitle: trackMeta.title,
+          trackArtist: trackMeta.artist,
+          trackArtwork: trackMeta.artwork
+        }];
+      }
+
       sendResponse({ hasMedia, trackMeta, mediaList });
       return true;
     }
@@ -411,5 +463,43 @@
       sendResponse(result);
       return true;
     }
+
+    if (msg.action === 'scrollToMedia') {
+      const success = scrollToMedia(msg.targetIndex || 0);
+      sendResponse({ success });
+      return true;
+    }
   });
+
+  // Smoothly scroll the page to the targeted video/audio element and trigger a visual highlight glow
+  function scrollToMedia(targetIndex = 0) {
+    const elements = getMediaElements();
+    let media = elements[targetIndex] || elements[0];
+    const host = window.location.hostname;
+
+    let scrollTarget = media;
+
+    if (host.includes('youtube.com')) {
+      const ytPlayer = document.querySelector('#movie_player, ytd-player, #player');
+      if (ytPlayer) scrollTarget = ytPlayer;
+    } else if (host.includes('soundcloud.com')) {
+      const scBar = document.querySelector('.playControls, .playbackSoundBadge');
+      if (scBar) scrollTarget = scBar;
+    } else if (host.includes('spotify.com')) {
+      const spBar = document.querySelector('[data-testid="now-playing-bar"], .now-playing-bar');
+      if (spBar) scrollTarget = spBar;
+    }
+
+    if (scrollTarget) {
+      scrollTarget.scrollIntoView({ behavior: 'smooth', block: 'center', inline: 'nearest' });
+
+      // Add visual pulse glow animation
+      scrollTarget.classList.add('gmc-media-highlight');
+      setTimeout(() => {
+        scrollTarget.classList.remove('gmc-media-highlight');
+      }, 2000);
+      return true;
+    }
+    return false;
+  }
 })();

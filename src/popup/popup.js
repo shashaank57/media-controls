@@ -108,6 +108,10 @@ document.addEventListener('DOMContentLoaded', () => {
     });
   }
 
+  const lastKnownStateMap = new Map();
+  const userClickTimeMap = new Map();  // tabId -> timestamp
+  const userClickStateMap = new Map(); // tabId -> boolean (isPlaying)
+
   function updatePopupView(response) {
     if (!response || !response.mediaTabs || response.mediaTabs.length === 0) {
       container.innerHTML = '';
@@ -119,6 +123,20 @@ document.addEventListener('DOMContentLoaded', () => {
     emptyState.classList.add('hidden');
 
     const mediaTabs = response.mediaTabs;
+
+    // Log state changes ONLY when isPlaying actually toggles (zero 300ms poll spam!)
+    mediaTabs.forEach((t) => {
+      const clickTime = userClickTimeMap.get(t.tabId) || 0;
+      const isLocked = (Date.now() - clickTime) < 8000;
+      const effectiveIsPlaying = isLocked ? userClickStateMap.get(t.tabId) : t.isPlaying;
+      const prev = lastKnownStateMap.get(t.tabId);
+      const timeStr = `${new Date().toLocaleTimeString()}.${String(Date.now() % 1000).padStart(3, '0')}`;
+
+      if (prev !== undefined && prev !== effectiveIsPlaying) {
+        console.log(`[GMC-STATE-CHANGE @ ${timeStr}] Tab #${t.tabId} ("${t.trackMeta?.title || t.tabTitle}"): ${prev ? 'PLAYING ▶' : 'PAUSED ❚❚'} ➔ ${effectiveIsPlaying ? 'PLAYING ▶' : 'PAUSED ❚❚'} | lockActive: ${isLocked}`);
+      }
+      lastKnownStateMap.set(t.tabId, effectiveIsPlaying);
+    });
     if (activeCountBadge) {
       const playingCount = mediaTabs.filter(t => t.isPlaying).length;
       activeCountBadge.textContent = `${playingCount} Active`;
@@ -194,17 +212,12 @@ document.addEventListener('DOMContentLoaded', () => {
 
       const primaryMedia = tabObj.media[0] || {};
 
-      // Check play/pause optimistic click lock (within 1.2s)
-      const lastUserClickTime = parseInt(row.dataset.userClickTime || '0', 10);
-      const isUserClickLockActive = (now - lastUserClickTime) < 1200;
+      // Check play/pause optimistic click lock (within 8.0s so background poll never overrides user toggle)
+      const clickTime = userClickTimeMap.get(tabObj.tabId) || 0;
+      const isUserClickLockActive = (now - clickTime) < 8000;
+      const effectiveIsPlaying = isUserClickLockActive ? userClickStateMap.get(tabObj.tabId) : tabObj.isPlaying;
 
-      // Check mute optimistic click lock (within 1.2s)
-      const lastMuteClickTime = parseInt(row.dataset.userMuteClickTime || '0', 10);
-      const isMuteClickLockActive = (now - lastMuteClickTime) < 1200;
-
-      if (!isUserClickLockActive) {
-        row.classList.toggle('is-playing', tabObj.isPlaying);
-      }
+      row.classList.toggle('is-playing', effectiveIsPlaying);
 
       const titleEl = row.querySelector('.track-title');
       const artistEl = row.querySelector('.track-artist');
@@ -236,12 +249,12 @@ document.addEventListener('DOMContentLoaded', () => {
 
       // Symmetrical Play/Pause Icons Update
       const playBtn = row.querySelector('.play-btn');
-      if (playBtn && !isUserClickLockActive) {
+      if (playBtn) {
         const currentIconIsPause = playBtn.querySelector('rect') !== null;
-        if (currentIconIsPause !== tabObj.isPlaying) {
-          playBtn.title = tabObj.isPlaying ? 'Pause' : 'Play';
+        if (currentIconIsPause !== effectiveIsPlaying) {
+          playBtn.title = effectiveIsPlaying ? 'Pause' : 'Play';
           playBtn.innerHTML = '';
-          playBtn.appendChild(createSVGElement(tabObj.isPlaying ? SVG_ICONS.PAUSE : SVG_ICONS.PLAY));
+          playBtn.appendChild(createSVGElement(effectiveIsPlaying ? SVG_ICONS.PAUSE : SVG_ICONS.PLAY));
         }
       }
 
@@ -269,8 +282,12 @@ document.addEventListener('DOMContentLoaded', () => {
   }
 
   function createMediaItemRow(tabObj) {
-    const { tabId, tabTitle, tabFavIconUrl, isPlaying, trackMeta, media } = tabObj;
+    const { tabId, tabTitle, tabFavIconUrl, isPlaying: bgIsPlaying, trackMeta, media } = tabObj;
     const primaryMedia = media[0] || {};
+
+    const clickTime = userClickTimeMap.get(tabId) || 0;
+    const isClickLockActive = (Date.now() - clickTime) < 8000;
+    const isPlaying = isClickLockActive ? userClickStateMap.get(tabId) : bgIsPlaying;
 
     const row = document.createElement('div');
     row.className = `media-item-row ${isPlaying ? 'is-playing' : ''}`;
@@ -283,10 +300,10 @@ document.addEventListener('DOMContentLoaded', () => {
     const artImg = document.createElement('img');
     artImg.className = 'track-artwork';
     artImg.src = trackMeta.artwork || tabFavIconUrl || '../icons/icon128.png';
-    artImg.title = 'Click to jump to tab ↗';
+    artImg.title = 'Click to jump & scroll to player ↗';
     artImg.onerror = () => { artImg.src = '../icons/icon128.png'; };
     artImg.addEventListener('click', () => {
-      chrome.runtime.sendMessage({ action: 'focusTab', targetTabId: tabId });
+      chrome.runtime.sendMessage({ action: 'focusTab', targetTabId: tabId, targetIndex: primaryMedia.index || 0 });
     });
 
     const metaGroup = document.createElement('div');
@@ -300,6 +317,11 @@ document.addEventListener('DOMContentLoaded', () => {
 
     const titleWrapper = document.createElement('div');
     titleWrapper.className = 'scroll-wrapper';
+    titleWrapper.title = 'Click to jump & scroll to player ↗';
+    titleWrapper.style.cursor = 'pointer';
+    titleWrapper.addEventListener('click', () => {
+      chrome.runtime.sendMessage({ action: 'focusTab', targetTabId: tabId, targetIndex: primaryMedia.index || 0 });
+    });
 
     const title = document.createElement('span');
     title.className = 'track-title';
@@ -446,9 +468,15 @@ document.addEventListener('DOMContentLoaded', () => {
 
     // Lock optimistic play state to prevent background polling bounce
     playBtn.addEventListener('click', () => {
-      row.dataset.userClickTime = Date.now().toString();
-
+      const now = Date.now();
       const nextPlayingState = !row.classList.contains('is-playing');
+
+      userClickTimeMap.set(tabId, now);
+      userClickStateMap.set(tabId, nextPlayingState);
+
+      const timeStr = `${new Date().toLocaleTimeString()}.${String(now % 1000).padStart(3, '0')}`;
+      console.log(`[GMC-USER-CLICK @ ${timeStr}] Tab #${tabId} Play/Pause clicked ➔ Optimistic state set to: ${nextPlayingState ? 'PLAYING ▶' : 'PAUSED ❚❚'} | Lock: +8000ms`);
+
       row.classList.toggle('is-playing', nextPlayingState);
       playBtn.innerHTML = '';
       playBtn.appendChild(createSVGElement(nextPlayingState ? SVG_ICONS.PAUSE : SVG_ICONS.PLAY));
@@ -520,6 +548,21 @@ document.addEventListener('DOMContentLoaded', () => {
     });
   }
 
+  // Handle external link clicks (Support & Ko-fi) reliably in browser extension context
+  document.querySelectorAll('a.ext-link').forEach((link) => {
+    link.addEventListener('click', (e) => {
+      e.preventDefault();
+      const href = link.getAttribute('href');
+      if (href) {
+        if (typeof chrome !== 'undefined' && chrome.tabs && chrome.tabs.create) {
+          chrome.tabs.create({ url: href });
+        } else {
+          window.open(href, '_blank');
+        }
+      }
+    });
+  });
+
   refreshMediaList();
   const pollInterval = setInterval(refreshMediaList, 300);
 
@@ -527,3 +570,4 @@ document.addEventListener('DOMContentLoaded', () => {
     clearInterval(pollInterval);
   });
 });
+
