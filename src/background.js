@@ -129,13 +129,15 @@ async function getAllMediaTabs() {
         recentlyPlayedMap.set(tab.id, tabData);
         return tabData;
       } else {
-        // Tab has no active media elements: prune unless dedicated media site with active playing state
-        if (!isDedicated || !tab.audible) {
+        // Tab had no active media response on this poll: preserve dedicated sites if recently active
+        if (isDedicated && existingRecord && (now - (existingRecord.lastPlayedTimestamp || 0)) < 8000) {
+          return existingRecord;
+        } else {
           recentlyPlayedMap.delete(tab.id);
         }
       }
     } catch (e) {
-      if (isDedicated && existingRecord) {
+      if (isDedicated && existingRecord && (now - (existingRecord.lastPlayedTimestamp || 0)) < 8000) {
         return existingRecord;
       } else {
         recentlyPlayedMap.delete(tab.id);

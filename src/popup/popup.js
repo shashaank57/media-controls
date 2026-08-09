@@ -112,17 +112,23 @@ document.addEventListener('DOMContentLoaded', () => {
   const userClickTimeMap = new Map();  // tabId -> timestamp
   const userClickStateMap = new Map(); // tabId -> boolean (isPlaying)
 
+  let lastNonEmptyTimestamp = Date.now();
+
   function updatePopupView(response) {
-    if (!response || !response.mediaTabs || response.mediaTabs.length === 0) {
-      container.innerHTML = '';
-      emptyState.classList.remove('hidden');
-      if (activeCountBadge) activeCountBadge.textContent = '0 Active';
+    const mediaTabs = (response && response.mediaTabs) ? response.mediaTabs : [];
+
+    if (mediaTabs.length > 0) {
+      lastNonEmptyTimestamp = Date.now();
+      emptyState.classList.add('hidden');
+    } else {
+      // Grace period: Don't wipe DOM on single 300ms poll gap
+      if ((Date.now() - lastNonEmptyTimestamp) > 1200) {
+        container.innerHTML = '';
+        emptyState.classList.remove('hidden');
+        if (activeCountBadge) activeCountBadge.textContent = '0 Active';
+      }
       return;
     }
-
-    emptyState.classList.add('hidden');
-
-    const mediaTabs = response.mediaTabs;
 
     // Log state changes ONLY when isPlaying actually toggles (zero 300ms poll spam!)
     mediaTabs.forEach((t) => {
@@ -142,36 +148,38 @@ document.addEventListener('DOMContentLoaded', () => {
       activeCountBadge.textContent = `${playingCount} Active`;
     }
 
-    // Identify if container cards need a full structural render or simple in-place update
     const currentTabIds = new Set(mediaTabs.map(t => t.tabId));
-    const existingRows = Array.from(container.querySelectorAll('.media-item-row'));
-    const existingTabIds = new Set(existingRows.map(r => parseInt(r.dataset.tabId, 10)));
 
-    let needsFullRebuild = currentTabIds.size !== existingTabIds.size;
-    if (!needsFullRebuild) {
-      for (const id of currentTabIds) {
-        if (!existingTabIds.has(id)) {
-          needsFullRebuild = true;
-          break;
-        }
+    // 1. Remove rows for tabs that no longer exist
+    container.querySelectorAll('.media-item-row').forEach((row) => {
+      const id = parseInt(row.dataset.tabId, 10);
+      if (!currentTabIds.has(id)) {
+        row.remove();
       }
-    }
+    });
 
-    if (needsFullRebuild) {
-      container.innerHTML = '';
+    // Remove empty app cards
+    container.querySelectorAll('.app-card').forEach((card) => {
+      if (!card.querySelector('.media-item-row')) {
+        card.remove();
+      }
+    });
 
-      const grouped = {};
-      mediaTabs.forEach((t) => {
-        const catKey = t.appCategory ? t.appCategory.name : 'Web Players';
-        if (!grouped[catKey]) grouped[catKey] = [];
-        grouped[catKey].push(t);
-      });
+    // 2. Add or Update rows in-place (Zero full-container re-renders!)
+    const grouped = {};
+    mediaTabs.forEach((t) => {
+      const catKey = t.appCategory ? t.appCategory.name : 'Web Players';
+      if (!grouped[catKey]) grouped[catKey] = [];
+      grouped[catKey].push(t);
+    });
 
-      Object.keys(grouped).forEach((catName) => {
-        const appCard = document.createElement('div');
+    Object.keys(grouped).forEach((catName) => {
+      let appCard = container.querySelector(`.app-card[data-cat-name="${catName}"]`);
+      if (!appCard) {
+        appCard = document.createElement('div');
         appCard.className = 'app-card';
+        appCard.dataset.catName = catName;
 
-        // Unified App Header
         const cardHeader = document.createElement('div');
         cardHeader.className = 'app-card-header';
         
@@ -187,21 +195,21 @@ document.addEventListener('DOMContentLoaded', () => {
         cardHeader.appendChild(titleSpan);
         appCard.appendChild(cardHeader);
 
-        // Combine all items from this app into one card
-        grouped[catName].forEach((tabObj) => {
-          appCard.appendChild(createMediaItemRow(tabObj));
-        });
-
         container.appendChild(appCard);
+      }
+
+      grouped[catName].forEach((tabObj) => {
+        let row = appCard.querySelector(`.media-item-row[data-tab-id="${tabObj.tabId}"]`);
+        if (!row) {
+          row = createMediaItemRow(tabObj);
+          appCard.appendChild(row);
+          const scrollWrapper = row.querySelector('.scroll-wrapper');
+          if (scrollWrapper) setupHoverScroll(scrollWrapper);
+        }
       });
+    });
 
-      // Attach continuous smooth JS hover scroll listeners
-      container.querySelectorAll('.scroll-wrapper').forEach(setupHoverScroll);
-
-      return;
-    }
-
-    // Smooth In-Place Updates (Zero Flashing)
+    // 3. Smooth in-place data updates for existing rows
     if (isUserInteracting) return;
 
     const now = Date.now();
@@ -261,6 +269,9 @@ document.addEventListener('DOMContentLoaded', () => {
       // Mute Button Update
       const muteBtn = row.querySelector('.mute-btn');
       const volRange = row.querySelector('.vol-range');
+      const userMuteClickTime = parseInt(row.dataset.userMuteClickTime || '0', 10);
+      const isMuteClickLockActive = (now - userMuteClickTime) < 3000;
+
       if (muteBtn && !isMuteClickLockActive) {
         muteBtn.classList.toggle('is-muted', primaryMedia.muted);
         muteBtn.title = primaryMedia.muted ? 'Unmute' : 'Mute';

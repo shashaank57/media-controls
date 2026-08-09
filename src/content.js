@@ -1,11 +1,86 @@
-// Content Script for Global Browser Media Controller
+// Content Script for Global Browser Media Controller (Universal MediaSession + HTML5 Hook Architecture)
 (function () {
   let audioCtxMap = new WeakMap();
   let cachedMetadata = { title: '', artist: '', artwork: '' };
-  
-  let lastSCTimeValue = -1;
-  let lastSCTimeCheckMs = 0;
-  let scTimelineAdvancing = false;
+
+  // Inject Main-World Page Hooks into (document.head || document.documentElement)
+  function injectMainWorldHooks() {
+    try {
+      const script = document.createElement('script');
+      script.src = chrome.runtime.getURL('injected-hooks.js');
+      script.async = false;
+      (document.head || document.documentElement).appendChild(script);
+      script.onload = () => script.remove();
+    } catch (e) {
+      // Fallback
+    }
+  }
+  injectMainWorldHooks();
+
+  let interceptedMeta = { title: '', artist: '', artwork: '' };
+  window.addEventListener('gmc-metadata-update', (e) => {
+    if (e.detail) {
+      if (e.detail.title) interceptedMeta.title = e.detail.title;
+      if (e.detail.artist) interceptedMeta.artist = e.detail.artist;
+      if (e.detail.artwork) interceptedMeta.artwork = e.detail.artwork;
+    }
+  });
+
+  let interceptedPosition = { duration: 0, position: 0, playbackRate: 1 };
+  window.addEventListener('gmc-position-update', (e) => {
+    if (e.detail) {
+      interceptedPosition = {
+        duration: e.detail.duration || 0,
+        position: e.detail.position || 0,
+        playbackRate: e.detail.playbackRate || 1
+      };
+    }
+  });
+
+  function parseTimeStr(str) {
+    if (!str) return 0;
+    const match = str.match(/(\d+:)?\d+:\d+/);
+    if (!match) return 0;
+    const parts = match[0].split(':').map(Number);
+    if (parts.length === 2 && !isNaN(parts[0]) && !isNaN(parts[1])) return parts[0] * 60 + parts[1];
+    if (parts.length === 3 && !isNaN(parts[0]) && !isNaN(parts[1]) && !isNaN(parts[2])) return parts[0] * 3600 + parts[1] * 60 + parts[2];
+    return 0;
+  }
+
+  function getSitePlaybackTime() {
+    let curTime = 0;
+    let dur = 0;
+
+    if (interceptedPosition.duration > 0) {
+      dur = interceptedPosition.duration;
+      curTime = interceptedPosition.position || 0;
+    }
+
+    if (dur === 0) {
+      // 1. SoundCloud progressbar aria attribute extraction
+      const scProgress = document.querySelector('.playbackTimeline__progressWrapper[role="progressbar"]');
+      if (scProgress) {
+        const valNow = parseFloat(scProgress.getAttribute('aria-valuenow'));
+        const valMax = parseFloat(scProgress.getAttribute('aria-valuemax'));
+        if (Number.isFinite(valMax) && valMax > 0) dur = valMax;
+        if (Number.isFinite(valNow) && valNow >= 0) curTime = valNow;
+      }
+
+      // 2. DOM text fallbacks with time pattern regex
+      if (dur === 0) {
+        const posEl = document.querySelector('[data-testid="playback-position"], .playbackTimeline__timePassed span[aria-hidden="true"], .playbackTimeline__timePassed');
+        const durEl = document.querySelector('[data-testid="playback-duration"], .playbackTimeline__duration span[aria-hidden="true"], .playbackTimeline__duration');
+        if (posEl && posEl.textContent) curTime = parseTimeStr(posEl.textContent);
+        if (durEl && durEl.textContent) dur = parseTimeStr(durEl.textContent);
+      }
+    }
+
+    return { currentTime: curTime, duration: dur };
+  }
+
+  function triggerPageMediaAction(action, details = {}) {
+    window.dispatchEvent(new CustomEvent('gmc-execute-action', { detail: { action, details } }));
+  }
 
   // Listen to native DOM play/pause media events for 0ms ground truth
   let lastNativeMediaPauseMs = 0;
@@ -30,7 +105,7 @@
     const src = (el.currentSrc || el.src || '').toLowerCase();
     const className = (el.className || '').toString().toLowerCase();
     const id = (el.id || '').toLowerCase();
-    const hasMediaSession = !!(navigator.mediaSession && navigator.mediaSession.metadata && navigator.mediaSession.metadata.title);
+    const hasMediaSession = !!(interceptedMeta.title || (navigator.mediaSession && navigator.mediaSession.metadata && navigator.mediaSession.metadata.title));
 
     // 1. Check URL patterns (reCAPTCHA, hCaptcha, Google Captcha, analytics, doubleclick, voice/tts clips)
     if (src.includes('recaptcha') || src.includes('hcaptcha') || src.includes('captcha') || src.includes('doubleclick') || src.includes('analytics') || src.includes('google.com/speech') || src.includes('tts')) {
@@ -80,126 +155,101 @@
       return true;
     }
 
+    // 7. Ignore Spotify Canvas background video previews (video-fa.scdn.co, video-ak.scdn.co, .canvas-video)
+    const host = window.location.hostname;
+    if (host.includes('spotify.com') && el.tagName.toLowerCase() === 'video') {
+      return true;
+    }
+
     return false;
   }
 
-  // Extract real-time track metadata (MediaSession API + DOM selectors)
+  // Extract real-time track metadata (Universal W3C MediaSession API + Document Title Fallback)
   function getTrackMetadata() {
-    let title = document.title || '';
+    let title = '';
     let artist = '';
     let artwork = '';
 
-    // Check MediaSession API metadata first
-    if (navigator.mediaSession && navigator.mediaSession.metadata) {
+    // Priority 1: Main-World Intercepted MediaSession metadata
+    if (interceptedMeta.title) {
+      title = interceptedMeta.title;
+      artist = interceptedMeta.artist || '';
+      artwork = interceptedMeta.artwork || '';
+    }
+
+    // Priority 2: Standard navigator.mediaSession
+    if (!title && typeof navigator !== 'undefined' && navigator.mediaSession && navigator.mediaSession.metadata) {
       const meta = navigator.mediaSession.metadata;
       if (meta.title) title = meta.title;
       if (meta.artist) artist = meta.artist;
-      if (meta.artwork && meta.artwork.length > 0) {
+      if (meta.artwork && Array.isArray(meta.artwork) && meta.artwork.length > 0) {
         artwork = meta.artwork[meta.artwork.length - 1].src;
       }
     }
 
-    const host = window.location.hostname;
-
-    // Spotify Web Player
-    if (host.includes('spotify.com')) {
-      const titleEl = document.querySelector('[data-testid="context-item-link"], [data-testid="now-playing-widget"] a');
-      const artistEl = document.querySelector('[data-testid="context-item-info-artist"], [data-testid="now-playing-widget"] span');
-      const artEl = document.querySelector('[data-testid="cover-art-image"]');
-      if (titleEl && titleEl.textContent) title = titleEl.textContent.trim();
-      if (artistEl && artistEl.textContent) artist = artistEl.textContent.trim();
-      if (artEl && artEl.src) artwork = artEl.src;
-    } 
-    // YouTube Music
-    else if (host.includes('music.youtube.com')) {
-      const titleEl = document.querySelector('ytmusic-player-bar .title, .ytmusic-player-bar.title');
-      const artistEl = document.querySelector('ytmusic-player-bar .byline, .ytmusic-player-bar.byline');
-      const artEl = document.querySelector('ytmusic-player-bar .image, img.ytmusic-player-bar');
-      if (titleEl && titleEl.textContent) title = titleEl.textContent.trim();
-      if (artistEl && artistEl.textContent) artist = artistEl.textContent.trim();
-      if (artEl && artEl.src) artwork = artEl.src;
-    }
-    // YouTube
-    else if (host.includes('youtube.com')) {
-      const titleEl = document.querySelector('h1.ytd-watch-metadata yt-formatted-string, h1.title');
-      if (titleEl && titleEl.textContent) title = titleEl.textContent.trim();
-    }
-    // SoundCloud (EXCLUSIVELY from Sticky Bottom Player Bar .playControls)
-    else if (host.includes('soundcloud.com')) {
-      const scBar = document.querySelector('.playControls');
-      if (scBar) {
-        const titleEl = scBar.querySelector('.playbackSoundBadge__titleLink');
-        const artistEl = scBar.querySelector('.playbackSoundBadge__lightLink');
-        const artEl = scBar.querySelector('.playbackSoundBadge__avatar span.sc-artwork, .playbackSoundBadge__avatar img');
-
-        if (titleEl) {
-          const t = titleEl.getAttribute('title') || (titleEl.querySelector('span[aria-hidden="true"]')?.textContent) || titleEl.textContent;
-          if (t) title = t.trim();
-        }
-        if (artistEl) {
-          const a = artistEl.getAttribute('title') || artistEl.textContent;
-          if (a) artist = a.trim();
-        }
-        if (artEl) {
-          let rawArt = artEl.src || '';
-          if (!rawArt) {
-            const bgStyle = artEl.style.backgroundImage || window.getComputedStyle(artEl).backgroundImage;
-            const match = bgStyle ? bgStyle.match(/url\(['"]?(.*?)['"]?\)/) : null;
-            if (match && match[1]) rawArt = match[1];
-          }
-          if (rawArt) {
-            artwork = rawArt.replace(/-t\d+x\d+\./, '-t500x500.');
-          }
-        }
+    // Priority 3: SoundCloud DOM player badge
+    if (!title && window.location.hostname.includes('soundcloud.com')) {
+      const scTitle = document.querySelector('.playbackSoundBadge__titleLink')?.getAttribute('title') || document.querySelector('.playbackSoundBadge__titleLink span[aria-hidden="true"]')?.textContent;
+      const scArtist = document.querySelector('.playbackSoundBadge__lightLink')?.textContent;
+      const scArtEl = document.querySelector('.playbackSoundBadge__avatar span');
+      let scArt = '';
+      if (scArtEl && scArtEl.style.backgroundImage) {
+        const bgMatch = scArtEl.style.backgroundImage.match(/url\(["']?(.*?)["']?\)/);
+        if (bgMatch) scArt = bgMatch[1];
+      }
+      if (scTitle) {
+        title = scTitle;
+        artist = scArtist || '';
+        artwork = scArt || '';
       }
     }
 
-    // Clean up title (strip site suffixes)
-    title = title.replace(/\s*-\s*YouTube Music$/i, '').replace(/\s*-\s*YouTube$/i, '').replace(/\s*-\s*Spotify$/i, '').replace(/^Stream\s+/i, '');
+    function isInvalidTitle(t) {
+      if (!t || typeof t !== 'string') return true;
+      const lower = t.toLowerCase().trim();
+      if (!lower) return true;
+      if (lower.includes('recaptcha') || lower.includes('hcaptcha') || lower.includes('captcha') || lower.includes('doubleclick') || lower.includes('analytics')) return true;
+      if (['youtube', 'spotify', 'youtube music', 'soundcloud', 'web player', 'unknown media', 'audio', 'video'].includes(lower)) return true;
+      return false;
+    }
 
-    // Reset artwork and metadata cache when track title changes
-    if (title && title !== cachedMetadata.title && title !== 'YouTube' && title !== 'Spotify' && title !== 'YouTube Music' && title !== 'SoundCloud') {
+    // Clean up title (strip generic site suffixes)
+    if (title) {
+      title = title.replace(/\s*-\s*YouTube Music$/i, '').replace(/\s*-\s*YouTube$/i, '').replace(/\s*-\s*Spotify$/i, '').replace(/^Stream\s+/i, '').trim();
+    }
+
+    if (!isInvalidTitle(title)) {
       cachedMetadata.title = title;
-      cachedMetadata.artist = artist || '';
-      cachedMetadata.artwork = artwork || '';
-    } else {
       if (artist) cachedMetadata.artist = artist;
       if (artwork) cachedMetadata.artwork = artwork;
     }
 
+    const docTitleClean = (document.title || '').replace(/\s*-\s*YouTube Music$/i, '').replace(/\s*-\s*YouTube$/i, '').replace(/\s*-\s*Spotify$/i, '').replace(/^Stream\s+/i, '').trim();
+
+    const finalTitle = cachedMetadata.title || (!isInvalidTitle(title) ? title : '') || (!isInvalidTitle(docTitleClean) ? docTitleClean : 'Playing Media');
+    const finalArtist = cachedMetadata.artist || artist || '';
+    const finalArtwork = cachedMetadata.artwork || artwork || '';
+
     return {
-      title: title || cachedMetadata.title || document.title,
-      artist: artist || cachedMetadata.artist || '',
-      artwork: artwork || cachedMetadata.artwork || ''
+      title: finalTitle,
+      artist: finalArtist,
+      artwork: finalArtwork
     };
   }
 
-  // Find all real video and audio elements
+  // Find all real video and audio elements natively across document & shadow DOM
   function getMediaElements() {
     const mediaNodes = Array.from(document.querySelectorAll('video, audio'));
     
-    // Also scan shadow DOM if present
     document.querySelectorAll('*').forEach((el) => {
       if (el.shadowRoot) {
         mediaNodes.push(...Array.from(el.shadowRoot.querySelectorAll('video, audio')));
       }
     });
 
-    const host = window.location.hostname;
-    const isDedicated = /youtube|spotify|soundcloud|twitch|vimeo|netflix|hulu|disney|apple|deezer|pandora|bandcamp|audible/i.test(host);
-    const hasSCPlayerBar = host.includes('soundcloud.com') && !!document.querySelector('.playControls, .playbackSoundBadge');
-
     return mediaNodes.filter((m) => {
       if (isCaptchaOrTrackingMedia(m)) return false;
-
-      const isPlaying = !m.paused && !m.ended;
-      const isMediaSessionActive = !!(navigator.mediaSession && navigator.mediaSession.metadata && navigator.mediaSession.metadata.title);
-
-      if (isDedicated || hasSCPlayerBar) {
-        return !!(m.src || m.currentSrc || m.duration > 0 || isPlaying || isMediaSessionActive);
-      }
-
-      return isPlaying || isMediaSessionActive;
+      return true;
     });
   }
 
@@ -228,43 +278,6 @@
     }
   }
 
-  // Site-specific track skipper for Spotify, YouTube Music, SoundCloud, YouTube
-  function triggerSiteTrackSkip(direction) {
-    const host = window.location.hostname;
-
-    if (host.includes('spotify.com')) {
-      const selector = direction === 'next'
-        ? 'button[data-testid="control-button-skip-forward"]'
-        : 'button[data-testid="control-button-skip-back"]';
-      const btn = document.querySelector(selector);
-      if (btn) { btn.click(); return true; }
-    }
-
-    if (host.includes('music.youtube.com')) {
-      const selector = direction === 'next'
-        ? '.next-button, button.next-button, ytd-player-bar .next-button'
-        : '.previous-button, button.previous-button, ytd-player-bar .previous-button';
-      const btn = document.querySelector(selector);
-      if (btn) { btn.click(); return true; }
-    }
-
-    if (host.includes('youtube.com')) {
-      const btn = document.querySelector(direction === 'next' ? '.ytp-next-button' : '.ytp-prev-button');
-      if (btn) { btn.click(); return true; }
-    }
-
-    // SoundCloud Track Skip Controls (STRICTLY scoped to .playControls)
-    if (host.includes('soundcloud.com')) {
-      const selector = direction === 'next'
-        ? '.playControls button.playControls__next, .playControls .skipControl__next'
-        : '.playControls button.playControls__prev, .playControls .skipControl__previous';
-      const btn = document.querySelector(selector);
-      if (btn) { btn.click(); return true; }
-    }
-
-    return false;
-  }
-
   // Handle incoming command execution
   function executeCommand(command, value, targetIndex = 0) {
     const elements = getMediaElements();
@@ -272,36 +285,58 @@
     const host = window.location.hostname;
 
     switch (command) {
-      case 'nextTrack':
-        if (!triggerSiteTrackSkip('next')) {
-          if (media && Number.isFinite(media.duration) && media.duration > 0) {
-            media.currentTime = Math.min(media.duration, media.currentTime + 10);
-          }
-        }
-        break;
-
-      case 'prevTrack':
-        if (!triggerSiteTrackSkip('prev')) {
-          if (media) {
-            media.currentTime = Math.max(0, media.currentTime - 10);
-          }
-        }
-        break;
-
       case 'togglePlay':
+        if (host.includes('spotify.com')) {
+          const spPlayBtn = document.querySelector('button[data-testid="control-button-playpause"]');
+          if (spPlayBtn) {
+            spPlayBtn.click();
+            return { success: true };
+          }
+        }
         if (host.includes('soundcloud.com')) {
           const scPlayBtn = document.querySelector('.playControls button.playControls__play, .playControls .playControl');
           if (scPlayBtn) {
             scPlayBtn.click();
-            return { success: true }; // CRITICAL: Stop execution so duplicate media.play()/pause() fallback never conflicts!
+            return { success: true };
           }
         }
-        if (media) {
-          if (media.paused) {
-            media.play();
-          } else {
-            media.pause();
+
+        const isCurrentlyPlaying = media ? (!media.paused && !media.ended) : (typeof navigator !== 'undefined' && navigator.mediaSession && navigator.mediaSession.playbackState === 'playing');
+        
+        if (isCurrentlyPlaying) {
+          triggerPageMediaAction('pause');
+          if (media) media.pause();
+        } else {
+          triggerPageMediaAction('play');
+          if (media) media.play().catch(() => {});
+        }
+        break;
+
+      case 'nextTrack':
+        if (host.includes('spotify.com')) {
+          const spNextBtn = document.querySelector('button[data-testid="control-button-skip-forward"]');
+          if (spNextBtn) {
+            spNextBtn.click();
+            return { success: true };
           }
+        }
+        triggerPageMediaAction('nexttrack');
+        if (media && Number.isFinite(media.duration) && media.duration > 0) {
+          media.currentTime = Math.min(media.duration, media.currentTime + 10);
+        }
+        break;
+
+      case 'prevTrack':
+        if (host.includes('spotify.com')) {
+          const spPrevBtn = document.querySelector('button[data-testid="control-button-skip-back"]');
+          if (spPrevBtn) {
+            spPrevBtn.click();
+            return { success: true };
+          }
+        }
+        triggerPageMediaAction('previoustrack');
+        if (media) {
+          media.currentTime = Math.max(0, media.currentTime - 10);
         }
         break;
 
@@ -347,9 +382,10 @@
         break;
 
       case 'seek':
-        if (media) {
-          const targetTime = parseFloat(value);
-          if (Number.isFinite(targetTime)) {
+        const targetTime = parseFloat(value);
+        if (Number.isFinite(targetTime)) {
+          triggerPageMediaAction('seekto', { seekTime: targetTime });
+          if (media) {
             media.currentTime = targetTime;
           }
         }
@@ -364,57 +400,17 @@
     if (msg.action === 'getMediaInfo') {
       const elements = getMediaElements();
       const trackMeta = getTrackMetadata();
+      const siteTime = getSitePlaybackTime();
 
-      // Check SoundCloud DOM progressbar & play button state (STRICTLY scoped inside .playControls)
-      const isSoundCloud = window.location.hostname.includes('soundcloud.com');
-      const hasSCPlayerBar = isSoundCloud && !!document.querySelector('.playControls');
-      let scMax = 0, scNow = 0, scPlaying = false;
-
-      if (isSoundCloud) {
-        const scProgress = document.querySelector('.playControls .playbackTimeline__progressWrapper, .playControls [role="progressbar"]');
-        if (scProgress) {
-          scMax = parseFloat(scProgress.getAttribute('aria-valuemax')) || 0;
-          scNow = parseFloat(scProgress.getAttribute('aria-valuenow')) || 0;
-        }
-
-        // Track timeline progress to detect real audio playback vs frozen pause
-        const nowMs = Date.now();
-        if (lastSCTimeValue >= 0 && scNow > lastSCTimeValue) {
-          scTimelineAdvancing = true;
-        } else if (scNow === lastSCTimeValue && (nowMs - lastSCTimeCheckMs) > 800) {
-          scTimelineAdvancing = false;
-        }
-        lastSCTimeValue = scNow;
-        lastSCTimeCheckMs = nowMs;
-
-        // Check MediaSession API ground truth first
-        if (navigator.mediaSession && navigator.mediaSession.playbackState) {
-          scPlaying = navigator.mediaSession.playbackState === 'playing';
-        } else {
-          // Fallback to timeline advancement
-          scPlaying = scTimelineAdvancing;
-        }
-
-        // Check recent native media pause event (within last 3s)
-        if (lastNativeMediaPauseMs > lastNativeMediaPlayMs && (nowMs - lastNativeMediaPauseMs) < 3000) {
-          scPlaying = false;
-        }
-      }
-
-      const hasMedia = elements.length > 0 || hasSCPlayerBar;
+      const isSoundCloudPlayerPresent = window.location.hostname.includes('soundcloud.com') && !!document.querySelector('.playControls');
+      const isMediaSessionActive = !!(trackMeta.title || interceptedMeta.title || (typeof navigator !== 'undefined' && navigator.mediaSession && navigator.mediaSession.metadata && navigator.mediaSession.metadata.title));
+      const hasMedia = elements.length > 0 || isMediaSessionActive || isSoundCloudPlayerPresent;
 
       let mediaList = elements.map((m, index) => {
         const boostObj = audioCtxMap.get(m);
-        const dur = (Number.isFinite(m.duration) && m.duration > 0) ? m.duration : scMax;
-        const curTime = (m.currentTime && m.currentTime > 0) ? m.currentTime : scNow;
-
-        // Ground truth: If native audio element m is present, use m.paused; else scPlaying
-        let playingState = false;
-        if (m && typeof m.paused === 'boolean') {
-          playingState = !m.paused && !m.ended && m.currentTime > 0;
-        } else {
-          playingState = scPlaying;
-        }
+        const dur = (Number.isFinite(m.duration) && m.duration > 0) ? m.duration : siteTime.duration;
+        const curTime = (m.currentTime && m.currentTime > 0) ? m.currentTime : siteTime.currentTime;
+        const playingState = !m.paused && !m.ended;
 
         return {
           index,
@@ -434,15 +430,19 @@
         };
       });
 
-      // Synthetic SoundCloud Player fallback if DOM audio element hasn't instantiated yet
-      if (mediaList.length === 0 && hasSCPlayerBar) {
+      // Synthetic MediaSession fallback if DOM audio/video element hasn't instantiated yet
+      if (mediaList.length === 0 && isMediaSessionActive) {
+        let isSessionPlaying = true;
+        if (typeof navigator !== 'undefined' && navigator.mediaSession && navigator.mediaSession.playbackState) {
+          isSessionPlaying = navigator.mediaSession.playbackState === 'playing';
+        }
         mediaList = [{
           index: 0,
           type: 'audio',
           src: '',
-          isPlaying: scPlaying,
-          currentTime: scNow,
-          duration: scMax,
+          isPlaying: isSessionPlaying,
+          currentTime: siteTime.currentTime,
+          duration: siteTime.duration,
           volume: 1.0,
           muted: false,
           playbackRate: 1.0,
@@ -475,28 +475,11 @@
   function scrollToMedia(targetIndex = 0) {
     const elements = getMediaElements();
     let media = elements[targetIndex] || elements[0];
-    const host = window.location.hostname;
-
-    let scrollTarget = media;
-
-    if (host.includes('youtube.com')) {
-      const ytPlayer = document.querySelector('#movie_player, ytd-player, #player');
-      if (ytPlayer) scrollTarget = ytPlayer;
-    } else if (host.includes('soundcloud.com')) {
-      const scBar = document.querySelector('.playControls, .playbackSoundBadge');
-      if (scBar) scrollTarget = scBar;
-    } else if (host.includes('spotify.com')) {
-      const spBar = document.querySelector('[data-testid="now-playing-bar"], .now-playing-bar');
-      if (spBar) scrollTarget = spBar;
-    }
-
-    if (scrollTarget) {
-      scrollTarget.scrollIntoView({ behavior: 'smooth', block: 'center', inline: 'nearest' });
-
-      // Add visual pulse glow animation
-      scrollTarget.classList.add('gmc-media-highlight');
+    if (media) {
+      media.scrollIntoView({ behavior: 'smooth', block: 'center', inline: 'nearest' });
+      media.classList.add('gmc-media-highlight');
       setTimeout(() => {
-        scrollTarget.classList.remove('gmc-media-highlight');
+        media.classList.remove('gmc-media-highlight');
       }, 2000);
       return true;
     }
