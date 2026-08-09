@@ -9,32 +9,32 @@
       const script = document.createElement('script');
       script.src = chrome.runtime.getURL('injected-hooks.js');
       script.async = false;
+      script.onerror = () => script.remove();
       (document.head || document.documentElement).appendChild(script);
       script.onload = () => script.remove();
-    } catch (e) {
-      // Fallback
-    }
+    } catch (e) {}
   }
   injectMainWorldHooks();
 
-  let interceptedMeta = { title: '', artist: '', artwork: '' };
-  window.addEventListener('gmc-metadata-update', (e) => {
-    if (e.detail) {
-      if (e.detail.title) interceptedMeta.title = e.detail.title;
-      if (e.detail.artist) interceptedMeta.artist = e.detail.artist;
-      if (e.detail.artwork) interceptedMeta.artwork = e.detail.artwork;
-    }
-  });
-
+  let interceptedMeta = { title: '', artist: '', artwork: '', hasRealMediaSession: false };
   let interceptedPosition = { duration: 0, position: 0, playbackRate: 1 };
-  window.addEventListener('gmc-position-update', (e) => {
-    if (e.detail) {
-      interceptedPosition = {
-        duration: e.detail.duration || 0,
-        position: e.detail.position || 0,
-        playbackRate: e.detail.playbackRate || 1
-      };
-    }
+
+  // Listen to W3C postMessage updates from injected-hooks.js (Firefox Xray safe)
+  window.addEventListener('message', (e) => {
+    try {
+      if (e.data && e.data.source === 'GMC_MAIN_WORLD') {
+        if (e.data.type === 'GMC_METADATA_UPDATE' && e.data.payload) {
+          const meta = e.data.payload;
+          if (meta.title) interceptedMeta.title = meta.title;
+          if (meta.artist) interceptedMeta.artist = meta.artist;
+          if (meta.artwork) interceptedMeta.artwork = meta.artwork;
+          if (meta.hasRealMediaSession !== undefined) interceptedMeta.hasRealMediaSession = meta.hasRealMediaSession;
+        }
+        if (e.data.type === 'GMC_POSITION_UPDATE' && e.data.payload) {
+          interceptedPosition = e.data.payload;
+        }
+      }
+    } catch (err) {}
   });
 
   function parseTimeStr(str) {
@@ -62,8 +62,10 @@
       if (scProgress) {
         const valNow = parseFloat(scProgress.getAttribute('aria-valuenow'));
         const valMax = parseFloat(scProgress.getAttribute('aria-valuemax'));
-        if (Number.isFinite(valMax) && valMax > 0) dur = valMax;
-        if (Number.isFinite(valNow) && valNow >= 0) curTime = valNow;
+        if (valMax > 0) {
+          dur = valMax;
+          curTime = valNow || 0;
+        }
       }
 
       // 2. DOM text fallbacks with time pattern regex
@@ -79,7 +81,12 @@
   }
 
   function triggerPageMediaAction(action, details = {}) {
-    window.dispatchEvent(new CustomEvent('gmc-execute-action', { detail: { action, details } }));
+    try {
+      window.postMessage({ source: 'GMC_CONTENT_SCRIPT', type: 'GMC_EXECUTE_ACTION', action, details }, '*');
+    } catch (e) {}
+    try {
+      window.dispatchEvent(new CustomEvent('gmc-execute-action', { detail: { action, details } }));
+    } catch (e) {}
   }
 
   // Listen to native DOM play/pause media events for 0ms ground truth
@@ -148,10 +155,9 @@
       return true;
     }
 
-    // 6. Ignore muted looping background videos (cover images, hero video loops, ambient design backgrounds)
-    const isMutedLoop = el.muted && (el.loop || el.getAttribute('loop') !== null) && !el.controls;
+    // 6. Ignore muted looping ambient background video clips (only if explicitly marked with ambient background classes)
     const isCoverBgClass = className.includes('cover') || className.includes('bg-video') || className.includes('hero-video') || className.includes('background') || className.includes('ambient');
-    if ((isMutedLoop || (el.muted && isCoverBgClass && !el.controls)) && !hasMediaSession) {
+    if (el.muted && (el.loop || el.getAttribute('loop') !== null) && isCoverBgClass && !hasMediaSession) {
       return true;
     }
 
@@ -170,65 +176,125 @@
     let artist = '';
     let artwork = '';
 
-    // Priority 1: Main-World Intercepted MediaSession metadata
-    if (interceptedMeta.title) {
-      title = interceptedMeta.title;
-      artist = interceptedMeta.artist || '';
-      artwork = interceptedMeta.artwork || '';
-    }
-
-    // Priority 2: Standard navigator.mediaSession
-    if (!title && typeof navigator !== 'undefined' && navigator.mediaSession && navigator.mediaSession.metadata) {
-      const meta = navigator.mediaSession.metadata;
-      if (meta.title) title = meta.title;
-      if (meta.artist) artist = meta.artist;
-      if (meta.artwork && Array.isArray(meta.artwork) && meta.artwork.length > 0) {
-        artwork = meta.artwork[meta.artwork.length - 1].src;
-      }
-    }
-
-    // Priority 3: SoundCloud DOM player badge
-    if (!title && window.location.hostname.includes('soundcloud.com')) {
-      const scTitle = document.querySelector('.playbackSoundBadge__titleLink')?.getAttribute('title') || document.querySelector('.playbackSoundBadge__titleLink span[aria-hidden="true"]')?.textContent;
-      const scArtist = document.querySelector('.playbackSoundBadge__lightLink')?.textContent;
-      const scArtEl = document.querySelector('.playbackSoundBadge__avatar span');
-      let scArt = '';
-      if (scArtEl && scArtEl.style.backgroundImage) {
-        const bgMatch = scArtEl.style.backgroundImage.match(/url\(["']?(.*?)["']?\)/);
-        if (bgMatch) scArt = bgMatch[1];
-      }
-      if (scTitle) {
-        title = scTitle;
-        artist = scArtist || '';
-        artwork = scArt || '';
-      }
-    }
-
     function isInvalidTitle(t) {
       if (!t || typeof t !== 'string') return true;
       const lower = t.toLowerCase().trim();
       if (!lower) return true;
       if (lower.includes('recaptcha') || lower.includes('hcaptcha') || lower.includes('captcha') || lower.includes('doubleclick') || lower.includes('analytics')) return true;
-      if (['youtube', 'spotify', 'youtube music', 'soundcloud', 'web player', 'unknown media', 'audio', 'video'].includes(lower)) return true;
+      if (lower.includes('music for everyone') || lower.includes('free listening on soundcloud') || lower.includes('listen to songs') || lower.includes('web player')) return true;
+      if (['youtube', 'spotify', 'youtube music', 'soundcloud', 'web player', 'unknown media', 'audio', 'video', 'media player'].includes(lower)) return true;
       return false;
     }
+
+    // Platform-specific DOM player bar extraction fallback
+    let domTitle = '';
+    let domArtist = '';
+    let domArtwork = '';
+
+    if (window.location.hostname.includes('spotify.com')) {
+      const spTitleEl = document.querySelector('[data-testid="context-item-info-title"], [data-testid="now-playing-widget"] [data-testid="context-item-link"], .now-playing [data-testid="context-item-link"]');
+      const spArtistEl = document.querySelector('[data-testid="context-item-info-subtitles"] [data-testid="context-item-info-artist"], [data-testid="now-playing-widget"] [data-testid="context-item-info-artist"]');
+      const spArtEl = document.querySelector('[data-testid="cover-art-image"], [data-testid="now-playing-widget"] img');
+
+      if (spTitleEl && spTitleEl.textContent) domTitle = spTitleEl.textContent.trim();
+      if (spArtistEl && spArtistEl.textContent) domArtist = spArtistEl.textContent.trim();
+      if (spArtEl && spArtEl.src) domArtwork = spArtEl.src;
+    } else if (window.location.hostname.includes('soundcloud.com')) {
+      const scTitle = document.querySelector('.playbackSoundBadge__titleLink')?.getAttribute('title') || document.querySelector('.playbackSoundBadge__titleLink span[aria-hidden="true"]')?.textContent;
+      const scArtist = document.querySelector('.playbackSoundBadge__lightLink')?.getAttribute('title') || document.querySelector('.playbackSoundBadge__lightLink')?.textContent || document.querySelector('.playbackSoundBadge__titleContextContainer a')?.textContent;
+      const scArtEl = document.querySelector('.playbackSoundBadge__avatar span, .playbackSoundBadge__avatar img');
+      let scArt = '';
+      if (scArtEl) {
+        if (scArtEl.src) scArt = scArtEl.src;
+        else if (scArtEl.style?.backgroundImage) {
+          const bgMatch = scArtEl.style.backgroundImage.match(/url\(["']?(.*?)["']?\)/);
+          if (bgMatch) scArt = bgMatch[1];
+        }
+      }
+      if (scTitle) domTitle = scTitle.trim();
+      if (scArtist) domArtist = scArtist.trim();
+      if (scArt) domArtwork = scArt;
+    } else if (window.location.hostname.includes('youtube.com')) {
+      const ytmTitleEl = document.querySelector('.ytmusic-player-bar .title, ytmusic-player-bar .title');
+      const ytmBylineEl = document.querySelector('.ytmusic-player-bar .byline a, ytmusic-player-bar .byline a') || document.querySelector('.ytmusic-player-bar .byline, ytmusic-player-bar .byline');
+      const ytmArtEl = document.querySelector('.ytmusic-player-bar img.image, ytmusic-player-bar img');
+      if (ytmTitleEl && ytmTitleEl.textContent) domTitle = ytmTitleEl.textContent.trim();
+      if (ytmBylineEl && ytmBylineEl.textContent) domArtist = ytmBylineEl.textContent.trim();
+      if (ytmArtEl && ytmArtEl.src) domArtwork = ytmArtEl.src;
+    }
+
+    let metaTitle = interceptedMeta.title || (typeof navigator !== 'undefined' && navigator.mediaSession?.metadata?.title) || '';
+    let metaArtist = interceptedMeta.artist || (typeof navigator !== 'undefined' && navigator.mediaSession?.metadata?.artist) || '';
+    let metaArtwork = interceptedMeta.artwork || '';
+
+    title = !isInvalidTitle(metaTitle) ? metaTitle : (domTitle || '');
+    artist = metaArtist || domArtist || '';
+    artwork = metaArtwork || domArtwork || '';
 
     // Clean up title (strip generic site suffixes)
     if (title) {
       title = title.replace(/\s*-\s*YouTube Music$/i, '').replace(/\s*-\s*YouTube$/i, '').replace(/\s*-\s*Spotify$/i, '').replace(/^Stream\s+/i, '').trim();
     }
 
-    if (!isInvalidTitle(title)) {
-      cachedMetadata.title = title;
-      if (artist) cachedMetadata.artist = artist;
-      if (artwork) cachedMetadata.artwork = artwork;
+    function normalizeArtworkUrl(url) {
+      if (!url || typeof url !== 'string') return '';
+      url = url.trim();
+      if (url.startsWith('//')) return 'https:' + url;
+      if (url.startsWith('http://') || url.startsWith('https://') || url.startsWith('data:') || url.startsWith('blob:')) return url;
+      try {
+        return new URL(url, window.location.href).href;
+      } catch (e) {
+        return url;
+      }
+    }
+
+    // Fresh artwork from current DOM or MediaSession
+    let currentFreshArtwork = normalizeArtworkUrl(artwork) || normalizeArtworkUrl(interceptedMeta.artwork) || '';
+
+    // If track title changed, wipe stale cached artwork from previous song!
+    if (title && !isInvalidTitle(title)) {
+      if (title !== cachedMetadata.title) {
+        cachedMetadata.title = title;
+        cachedMetadata.artist = artist;
+        cachedMetadata.artwork = currentFreshArtwork;
+      } else {
+        if (artist) cachedMetadata.artist = artist;
+        if (currentFreshArtwork) cachedMetadata.artwork = currentFreshArtwork;
+      }
     }
 
     const docTitleClean = (document.title || '').replace(/\s*-\s*YouTube Music$/i, '').replace(/\s*-\s*YouTube$/i, '').replace(/\s*-\s*Spotify$/i, '').replace(/^Stream\s+/i, '').trim();
 
-    const finalTitle = cachedMetadata.title || (!isInvalidTitle(title) ? title : '') || (!isInvalidTitle(docTitleClean) ? docTitleClean : 'Playing Media');
+    let finalTitle = cachedMetadata.title || (!isInvalidTitle(title) ? title : '') || (!isInvalidTitle(docTitleClean) ? docTitleClean : '');
+    if (isInvalidTitle(finalTitle)) {
+      const host = window.location.hostname;
+      if (host.includes('spotify.com')) finalTitle = cachedMetadata.title || 'Spotify';
+      else if (host.includes('youtube.com')) finalTitle = cachedMetadata.title || 'YouTube';
+      else if (host.includes('soundcloud.com')) finalTitle = cachedMetadata.title || 'SoundCloud';
+      else finalTitle = cachedMetadata.title || 'Media Player';
+    }
+
     const finalArtist = cachedMetadata.artist || artist || '';
-    const finalArtwork = cachedMetadata.artwork || artwork || '';
+    let finalArtwork = currentFreshArtwork || cachedMetadata.artwork || '';
+
+    // Generic Artwork Fallback Cascade for any web page
+    if (!finalArtwork) {
+      const ogImg = document.querySelector('meta[property="og:image"], meta[name="twitter:image"], link[rel="image_src"]');
+      if (ogImg) {
+        const srcVal = ogImg.getAttribute('content') || ogImg.getAttribute('href');
+        if (srcVal) finalArtwork = normalizeArtworkUrl(srcVal);
+      }
+      if (!finalArtwork) {
+        const vid = document.querySelector('video[poster]');
+        if (vid && vid.poster) finalArtwork = normalizeArtworkUrl(vid.poster);
+      }
+      if (!finalArtwork) {
+        const playerImg = document.querySelector('.ytmusic-player-bar img, .now-playing img, [data-testid="cover-art-image"], img[src*="ytimg"], img[src*="scdn"], img[src*="sndcdn"]');
+        if (playerImg && playerImg.src && !playerImg.src.includes('data:image/svg')) {
+          finalArtwork = normalizeArtworkUrl(playerImg.src);
+        }
+      }
+    }
 
     return {
       title: finalTitle,
@@ -286,6 +352,10 @@
 
     switch (command) {
       case 'togglePlay':
+        const targetIsPlaying = (value && typeof value.desiredIsPlaying === 'boolean')
+          ? value.desiredIsPlaying
+          : null;
+
         if (host.includes('spotify.com')) {
           const spPlayBtn = document.querySelector('button[data-testid="control-button-playpause"]');
           if (spPlayBtn) {
@@ -300,15 +370,23 @@
             return { success: true };
           }
         }
+        if (host.includes('youtube.com')) {
+          const ytmPlayBtn = document.querySelector('#play-pause-button, .ytmusic-player-bar #play-pause-button, .ytp-play-button');
+          if (ytmPlayBtn) {
+            ytmPlayBtn.click();
+            return { success: true };
+          }
+        }
 
         const isCurrentlyPlaying = media ? (!media.paused && !media.ended) : (typeof navigator !== 'undefined' && navigator.mediaSession && navigator.mediaSession.playbackState === 'playing');
-        
-        if (isCurrentlyPlaying) {
-          triggerPageMediaAction('pause');
-          if (media) media.pause();
-        } else {
+        const shouldPlay = (targetIsPlaying !== null) ? targetIsPlaying : !isCurrentlyPlaying;
+
+        if (shouldPlay) {
           triggerPageMediaAction('play');
-          if (media) media.play().catch(() => {});
+          if (media && media.paused) media.play().catch(() => {});
+        } else {
+          triggerPageMediaAction('pause');
+          if (media && !media.paused) media.pause();
         }
         break;
 
@@ -320,10 +398,21 @@
             return { success: true };
           }
         }
-        triggerPageMediaAction('nexttrack');
-        if (media && Number.isFinite(media.duration) && media.duration > 0) {
-          media.currentTime = Math.min(media.duration, media.currentTime + 10);
+        if (host.includes('soundcloud.com')) {
+          const scNextBtn = document.querySelector('.playControls button.skipControl__next, .playControls .skipControl__next');
+          if (scNextBtn) {
+            scNextBtn.click();
+            return { success: true };
+          }
         }
+        if (host.includes('youtube.com')) {
+          const ytmNextBtn = document.querySelector('.ytmusic-player-bar .next-button, button.next-button, .next-button, .ytp-next-button');
+          if (ytmNextBtn) {
+            ytmNextBtn.click();
+            return { success: true };
+          }
+        }
+        triggerPageMediaAction('nexttrack');
         break;
 
       case 'prevTrack':
@@ -334,10 +423,21 @@
             return { success: true };
           }
         }
-        triggerPageMediaAction('previoustrack');
-        if (media) {
-          media.currentTime = Math.max(0, media.currentTime - 10);
+        if (host.includes('soundcloud.com')) {
+          const scPrevBtn = document.querySelector('.playControls button.skipControl__previous, .playControls .skipControl__previous');
+          if (scPrevBtn) {
+            scPrevBtn.click();
+            return { success: true };
+          }
         }
+        if (host.includes('youtube.com')) {
+          const ytmPrevBtn = document.querySelector('.ytmusic-player-bar .previous-button, button.previous-button, .previous-button, .ytp-prev-button');
+          if (ytmPrevBtn) {
+            ytmPrevBtn.click();
+            return { success: true };
+          }
+        }
+        triggerPageMediaAction('previoustrack');
         break;
 
       case 'setSpeed':
@@ -402,9 +502,16 @@
       const trackMeta = getTrackMetadata();
       const siteTime = getSitePlaybackTime();
 
-      const isSoundCloudPlayerPresent = window.location.hostname.includes('soundcloud.com') && !!document.querySelector('.playControls');
-      const isMediaSessionActive = !!(trackMeta.title || interceptedMeta.title || (typeof navigator !== 'undefined' && navigator.mediaSession && navigator.mediaSession.metadata && navigator.mediaSession.metadata.title));
-      const hasMedia = elements.length > 0 || isMediaSessionActive || isSoundCloudPlayerPresent;
+      const host = window.location.hostname;
+      const isDedicated = host.includes('spotify.com') || host.includes('soundcloud.com') || host.includes('youtube.com');
+      const isSoundCloudPlayerPresent = host.includes('soundcloud.com') && !!document.querySelector('.playControls');
+      const isMediaSessionActive = !!(interceptedMeta.hasRealMediaSession || (typeof navigator !== 'undefined' && navigator.mediaSession && navigator.mediaSession.metadata && navigator.mediaSession.metadata.title));
+      const hasRealMediaSession = isMediaSessionActive;
+      const isAnyMediaPlaying = elements.some((m) => !m.paused && !m.ended);
+
+      // Dedicated media platforms (Spotify, YouTube, SoundCloud): ALWAYS active
+      // General web pages (reddit.com, hellointerview.com, etc.): ONLY active if playing OR real MediaSession active!
+      const hasMedia = isDedicated ? true : (isAnyMediaPlaying || hasRealMediaSession);
 
       let mediaList = elements.map((m, index) => {
         const boostObj = audioCtxMap.get(m);
@@ -430,8 +537,8 @@
         };
       });
 
-      // Synthetic MediaSession fallback if DOM audio/video element hasn't instantiated yet
-      if (mediaList.length === 0 && isMediaSessionActive) {
+      // Synthetic MediaSession fallback if DOM audio/video element hasn't instantiated yet (e.g. Spotify Web Audio API)
+      if (mediaList.length === 0 && (isMediaSessionActive || isDedicated)) {
         let isSessionPlaying = true;
         if (typeof navigator !== 'undefined' && navigator.mediaSession && navigator.mediaSession.playbackState) {
           isSessionPlaying = navigator.mediaSession.playbackState === 'playing';
@@ -454,7 +561,13 @@
         }];
       }
 
-      sendResponse({ hasMedia, trackMeta, mediaList });
+      // Cap mediaList to 1 primary media item per tab to guarantee 100% fixed card height (0% height jumps!)
+      if (mediaList.length > 1) {
+        const playingItem = mediaList.find((m) => m.isPlaying);
+        mediaList = [playingItem || mediaList[0]];
+      }
+
+      sendResponse({ hasMedia, hasRealMediaSession, trackMeta, mediaList });
       return true;
     }
 

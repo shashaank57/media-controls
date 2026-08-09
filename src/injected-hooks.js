@@ -3,8 +3,22 @@
   if (window.__GMC_HOOKS_INSTALLED__) return;
   window.__GMC_HOOKS_INSTALLED__ = true;
 
-  let activeMetadata = { title: '', artist: '', album: '', artwork: '' };
+  let activeMetadata = { title: '', artist: '', album: '', artwork: '', hasRealMediaSession: false };
+  let activePosition = { duration: 0, position: 0, playbackRate: 1 };
   const actionHandlers = new Map(); // action -> function
+
+  // Dual W3C postMessage + CustomEvent cross-sandbox communication (Firefox Xray & Test Suite safe)
+  function postToContentScript(type, payload) {
+    if (typeof window.postMessage === 'function') {
+      try {
+        window.postMessage({ source: 'GMC_MAIN_WORLD', type, payload }, '*');
+      } catch (e) {}
+    }
+    try {
+      const eventName = type === 'GMC_METADATA_UPDATE' ? 'gmc-metadata-update' : 'gmc-position-update';
+      window.dispatchEvent(new CustomEvent(eventName, { detail: payload }));
+    } catch (e) {}
+  }
 
   if (typeof navigator !== 'undefined' && navigator.mediaSession) {
     const originalMediaSession = navigator.mediaSession;
@@ -19,7 +33,7 @@
         },
         set(meta) {
           currentMetadata = meta;
-          if (meta) {
+          if (meta && meta.title) {
             let artSrc = '';
             if (meta.artwork && Array.isArray(meta.artwork) && meta.artwork.length > 0) {
               artSrc = meta.artwork[meta.artwork.length - 1].src || '';
@@ -28,9 +42,10 @@
               title: meta.title || '',
               artist: meta.artist || '',
               album: meta.album || '',
-              artwork: artSrc
+              artwork: artSrc,
+              hasRealMediaSession: true
             };
-            window.dispatchEvent(new CustomEvent('gmc-metadata-update', { detail: activeMetadata }));
+            postToContentScript('GMC_METADATA_UPDATE', activeMetadata);
           }
         },
         configurable: true,
@@ -41,7 +56,7 @@
     }
 
     // Capture initial metadata if already present
-    if (originalMediaSession.metadata) {
+    if (originalMediaSession.metadata && originalMediaSession.metadata.title) {
       const meta = originalMediaSession.metadata;
       let artSrc = '';
       if (meta.artwork && Array.isArray(meta.artwork) && meta.artwork.length > 0) {
@@ -51,7 +66,8 @@
         title: meta.title || '',
         artist: meta.artist || '',
         album: meta.album || '',
-        artwork: artSrc
+        artwork: artSrc,
+        hasRealMediaSession: true
       };
     }
 
@@ -69,7 +85,6 @@
     }
 
     // 3. Intercept setPositionState calls
-    let activePosition = { duration: 0, position: 0, playbackRate: 1 };
     const origSetPositionState = originalMediaSession.setPositionState;
     if (typeof origSetPositionState === 'function') {
       originalMediaSession.setPositionState = function (state) {
@@ -79,26 +94,47 @@
             position: state.position || 0,
             playbackRate: state.playbackRate || 1
           };
-          window.dispatchEvent(new CustomEvent('gmc-position-update', { detail: activePosition }));
+          postToContentScript('GMC_POSITION_UPDATE', activePosition);
         }
         return origSetPositionState.apply(this, arguments);
       };
     }
   }
 
-  // 3. Listen for command execution requests from content.js
-  window.addEventListener('gmc-execute-action', (e) => {
-    const action = e.detail ? e.detail.action : null;
-    const details = e.detail ? e.detail.details : {};
+  function handleExecuteAction(action, details) {
     if (action && actionHandlers.has(action)) {
       try {
-        actionHandlers.get(action)(details);
-      } catch (err) {
-        console.warn('[GMC-HOOKS] Action handler error:', action, err);
-      }
+        actionHandlers.get(action)(details || {});
+      } catch (err) {}
     }
+  }
+
+  // 4. Listen via postMessage (Firefox Xray safe)
+  window.addEventListener('message', (e) => {
+    try {
+      if (e.data && e.data.source === 'GMC_CONTENT_SCRIPT' && e.data.type === 'GMC_EXECUTE_ACTION') {
+        handleExecuteAction(e.data.action, e.data.details || {});
+      }
+    } catch (err) {}
+  });
+
+  // Listen via CustomEvent with Xray Vision try/catch guard (Test Runner & legacy fallback safe)
+  window.addEventListener('gmc-execute-action', (e) => {
+    try {
+      let detailObj = null;
+      try {
+        detailObj = (e && e.wrappedJSObject && e.wrappedJSObject.detail) ? e.wrappedJSObject.detail : (e ? e.detail : null);
+      } catch (xrayErr) {
+        try {
+          if (e && e.wrappedJSObject) detailObj = e.wrappedJSObject.detail;
+        } catch (innerErr) {}
+      }
+      if (detailObj) {
+        handleExecuteAction(detailObj.action, detailObj.details || {});
+      }
+    } catch (err) {}
   });
 
   // Notify content script of initial metadata status
-  window.dispatchEvent(new CustomEvent('gmc-metadata-update', { detail: activeMetadata }));
+  postToContentScript('GMC_METADATA_UPDATE', activeMetadata);
 })();

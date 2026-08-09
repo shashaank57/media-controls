@@ -89,27 +89,36 @@ async function getAllMediaTabs() {
     const existingRecord = recentlyPlayedMap.get(tab.id);
 
     try {
-      const response = await sendMessageWithTimeout(tab.id, { action: 'getMediaInfo' }, 300);
+      const response = await sendMessageWithTimeout(tab.id, { action: 'getMediaInfo' }, 800);
       const now = Date.now();
 
       if (response && response.hasMedia) {
         const mediaList = response.mediaList || [];
         let isPlaying = mediaList.some((m) => m.isPlaying) || tab.audible;
-        const hasMediaSession = !!(response.trackMeta && response.trackMeta.title && response.trackMeta.title !== tab.title);
+        const hasRealMediaSession = !!response.hasRealMediaSession;
 
         // Respect optimistic user toggle lock (2200ms) so slow React DOM updates don't flicker UI state
         if (existingRecord && existingRecord.isPlayingLockUntil && now < existingRecord.isPlayingLockUntil) {
           isPlaying = existingRecord.isPlaying;
         }
 
-        // General Web Apps (zip.com, Google, eBay, MaintainX, news, etc.):
-        // MUST be actively playing OR have active MediaSession metadata!
-        if (!isDedicated && !isPlaying && !hasMediaSession) {
+        // General Web Apps (reddit.com, hellointerview.com, etc.):
+        // MUST be actively playing OR have an explicit W3C MediaSession!
+        if (!isDedicated && !isPlaying && !hasRealMediaSession) {
           recentlyPlayedMap.delete(tab.id);
           return null;
         }
 
-        const trackMeta = (response.trackMeta && response.trackMeta.title) ? response.trackMeta : (existingRecord?.trackMeta || {});
+        const isGenericTitle = (t) => {
+          if (!t) return true;
+          const lower = t.toLowerCase().trim();
+          return ['youtube', 'spotify', 'youtube music', 'soundcloud', 'web player', 'unknown media', 'audio', 'video', 'media player'].includes(lower);
+        };
+
+        let trackMeta = response.trackMeta || {};
+        if (isGenericTitle(trackMeta.title) && existingRecord && existingRecord.trackMeta && existingRecord.trackMeta.title && !isGenericTitle(existingRecord.trackMeta.title)) {
+          trackMeta = existingRecord.trackMeta;
+        }
 
         const tabData = {
           tabId: tab.id,
@@ -123,24 +132,27 @@ async function getAllMediaTabs() {
           appCategory: getAppCategory(tab.url),
           trackMeta: trackMeta,
           media: mediaList.length > 0 ? mediaList : [{ isPlaying: false, currentTime: 0, duration: 0, volume: 1, muted: false, playbackRate: 1 }],
-          lastPlayedTimestamp: isPlaying ? Date.now() : (existingRecord?.lastPlayedTimestamp || 0)
+          lastSeenTimestamp: now,
+          lastPlayedTimestamp: isPlaying ? now : (existingRecord?.lastPlayedTimestamp || 0)
         };
 
         recentlyPlayedMap.set(tab.id, tabData);
         return tabData;
       } else {
-        // Tab had no active media response on this poll: preserve dedicated sites if recently active
-        if (isDedicated && existingRecord && (now - (existingRecord.lastPlayedTimestamp || 0)) < 8000) {
+        // Preserve active playing or dedicated tabs during temporary 800ms message gaps
+        if (existingRecord && (isDedicated || existingRecord.isPlaying) && (now - (existingRecord.lastSeenTimestamp || 0)) < 5000) {
           return existingRecord;
         } else {
           recentlyPlayedMap.delete(tab.id);
+          return null;
         }
       }
     } catch (e) {
-      if (isDedicated && existingRecord && (now - (existingRecord.lastPlayedTimestamp || 0)) < 8000) {
+      if (existingRecord && (isDedicated || existingRecord.isPlaying) && (now - (existingRecord.lastSeenTimestamp || 0)) < 5000) {
         return existingRecord;
       } else {
         recentlyPlayedMap.delete(tab.id);
+        return null;
       }
     }
     return null;
@@ -180,17 +192,23 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   }
 
   if (message.action === 'controlMedia') {
-    const { targetTabId, command, value } = message;
+    const { targetTabId, command, value, desiredIsPlaying } = message;
     if (targetTabId) {
-      chrome.tabs.sendMessage(targetTabId, { action: 'executeMediaCommand', command, value })
+      const cmdValue = (command === 'togglePlay' && typeof desiredIsPlaying === 'boolean') ? { desiredIsPlaying } : value;
+      chrome.tabs.sendMessage(targetTabId, { action: 'executeMediaCommand', command, value: cmdValue })
         .then((res) => {
           const rec = recentlyPlayedMap.get(targetTabId);
           if (rec && command === 'togglePlay') {
-            rec.isPlaying = !rec.isPlaying;
+            if (typeof message.desiredIsPlaying === 'boolean') {
+              rec.isPlaying = message.desiredIsPlaying;
+            } else if (!rec.isPlayingLockUntil || Date.now() > rec.isPlayingLockUntil) {
+              rec.isPlaying = !rec.isPlaying;
+            }
+            rec.isPlayingLockUntil = Date.now() + 2500;
             rec.lastPlayedTimestamp = Date.now();
           }
           const timeStr = `${new Date().toLocaleTimeString()}.${String(Date.now() % 1000).padStart(3, '0')}`;
-          console.log(`[GMC-BG @ ${timeStr}] controlMedia executed -> command: "${command}" | tabId: ${targetTabId} | newIsPlaying: ${rec?.isPlaying}`);
+          console.log(`[GMC-BG @ ${timeStr}] controlMedia executed -> command: "${command}" | tabId: ${targetTabId} | isPlaying: ${rec?.isPlaying}`);
           sendResponse(res || { success: true });
         })
         .catch((err) => sendResponse({ success: false, error: err.message }));
@@ -211,6 +229,27 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     }
   }
 });
+async function injectHooksScript(tabId) {
+  try {
+    if (chrome.scripting && typeof chrome.scripting.executeScript === 'function') {
+      await chrome.scripting.executeScript({
+        target: { tabId, allFrames: true },
+        files: ['injected-hooks.js'],
+        world: 'MAIN'
+      });
+    }
+  } catch (e) {}
+}
+
+if (typeof chrome !== 'undefined' && chrome.tabs && chrome.tabs.onUpdated) {
+  chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
+    if (changeInfo.status === 'loading' || changeInfo.status === 'complete') {
+      if (tab && tab.url && (tab.url.startsWith('http://') || tab.url.startsWith('https://'))) {
+        injectHooksScript(tabId);
+      }
+    }
+  });
+}
 
 // Handle Keyboard Command Shortcuts
 chrome.commands.onCommand.addListener(async (command) => {

@@ -130,13 +130,28 @@ document.addEventListener('DOMContentLoaded', () => {
       return;
     }
 
+    // 1. Detailed Diagnostic Scrollbar Logging with Card & Row Breakdown
+    const bodyScrollHeight = document.body.scrollHeight;
+    const bodyClientHeight = document.body.clientHeight;
+    const timeStr = `${new Date().toLocaleTimeString()}.${String(Date.now() % 1000).padStart(3, '0')}`;
+    
+    if (window.__GMC_LAST_SCROLL_HEIGHT__ !== bodyScrollHeight) {
+      const cardsBreakdown = Array.from(container.querySelectorAll('.app-card')).map(c => {
+        const cat = c.dataset.catName;
+        const rowHeights = Array.from(c.querySelectorAll('.media-item-row')).map(r => `Tab#${r.dataset.tabId}:${r.offsetHeight}px`).join(', ');
+        return `[Card "${cat}" (${c.offsetHeight}px) -> ${rowHeights}]`;
+      }).join(' | ');
+
+      console.log(`[GMC-SCROLLBAR-DEBUG @ ${timeStr}] Height shift: ${window.__GMC_LAST_SCROLL_HEIGHT__ || bodyClientHeight}px ➔ ${bodyScrollHeight}px (Client: ${bodyClientHeight}px) | Cards: ${cardsBreakdown || 'None'}`);
+      window.__GMC_LAST_SCROLL_HEIGHT__ = bodyScrollHeight;
+    }
+
     // Log state changes ONLY when isPlaying actually toggles (zero 300ms poll spam!)
     mediaTabs.forEach((t) => {
       const clickTime = userClickTimeMap.get(t.tabId) || 0;
       const isLocked = (Date.now() - clickTime) < 8000;
       const effectiveIsPlaying = isLocked ? userClickStateMap.get(t.tabId) : t.isPlaying;
       const prev = lastKnownStateMap.get(t.tabId);
-      const timeStr = `${new Date().toLocaleTimeString()}.${String(Date.now() % 1000).padStart(3, '0')}`;
 
       if (prev !== undefined && prev !== effectiveIsPlaying) {
         console.log(`[GMC-STATE-CHANGE @ ${timeStr}] Tab #${t.tabId} ("${t.trackMeta?.title || t.tabTitle}"): ${prev ? 'PLAYING ▶' : 'PAUSED ❚❚'} ➔ ${effectiveIsPlaying ? 'PLAYING ▶' : 'PAUSED ❚❚'} | lockActive: ${isLocked}`);
@@ -150,10 +165,11 @@ document.addEventListener('DOMContentLoaded', () => {
 
     const currentTabIds = new Set(mediaTabs.map(t => t.tabId));
 
-    // 1. Remove rows for tabs that no longer exist
+    // 2. Remove rows for tabs that no longer exist
     container.querySelectorAll('.media-item-row').forEach((row) => {
       const id = parseInt(row.dataset.tabId, 10);
       if (!currentTabIds.has(id)) {
+        console.log(`[GMC-DOM-MUTATION @ ${timeStr}] Removed row for Tab #${id} (${row.offsetHeight}px tall)`);
         row.remove();
       }
     });
@@ -161,11 +177,12 @@ document.addEventListener('DOMContentLoaded', () => {
     // Remove empty app cards
     container.querySelectorAll('.app-card').forEach((card) => {
       if (!card.querySelector('.media-item-row')) {
+        console.log(`[GMC-DOM-MUTATION @ ${timeStr}] Removed empty Card "${card.dataset.catName}" (${card.offsetHeight}px tall)`);
         card.remove();
       }
     });
 
-    // 2. Add or Update rows in-place (Zero full-container re-renders!)
+    // 3. Add or Update rows in-place (Zero full-container re-renders!)
     const grouped = {};
     mediaTabs.forEach((t) => {
       const catKey = t.appCategory ? t.appCategory.name : 'Web Players';
@@ -196,6 +213,7 @@ document.addEventListener('DOMContentLoaded', () => {
         appCard.appendChild(cardHeader);
 
         container.appendChild(appCard);
+        console.log(`[GMC-DOM-MUTATION @ ${timeStr}] Created new App Card "${catName}"`);
       }
 
       grouped[catName].forEach((tabObj) => {
@@ -205,6 +223,7 @@ document.addEventListener('DOMContentLoaded', () => {
           appCard.appendChild(row);
           const scrollWrapper = row.querySelector('.scroll-wrapper');
           if (scrollWrapper) setupHoverScroll(scrollWrapper);
+          console.log(`[GMC-DOM-MUTATION @ ${timeStr}] Created new row for Tab #${tabObj.tabId} ("${tabObj.trackMeta?.title || tabObj.tabTitle}") under Card "${catName}"`);
         }
       });
     });
@@ -231,13 +250,16 @@ document.addEventListener('DOMContentLoaded', () => {
       const artistEl = row.querySelector('.track-artist');
       const artImg = row.querySelector('.track-artwork');
 
-      if (titleEl && tabObj.trackMeta.title && titleEl.textContent.trim() !== tabObj.trackMeta.title.trim()) {
-        titleEl.textContent = tabObj.trackMeta.title;
+      const displayTitle = tabObj.trackMeta?.title || tabObj.tabTitle || 'Untitled Media';
+      const displayArtist = tabObj.trackMeta?.artist || '';
+
+      if (titleEl && displayTitle && titleEl.textContent.trim() !== displayTitle.trim()) {
+        titleEl.textContent = displayTitle;
         const titleWrapper = titleEl.closest('.scroll-wrapper');
         if (titleWrapper) titleWrapper.dataset.scrollBound = 'false';
       }
-      if (artistEl && tabObj.trackMeta.artist && artistEl.textContent.trim() !== tabObj.trackMeta.artist.trim()) {
-        artistEl.textContent = tabObj.trackMeta.artist;
+      if (artistEl && displayArtist && artistEl.textContent.trim() !== displayArtist.trim()) {
+        artistEl.textContent = displayArtist;
         const artistWrapper = artistEl.closest('.scroll-wrapper');
         if (artistWrapper) artistWrapper.dataset.scrollBound = 'false';
       }
@@ -312,7 +334,13 @@ document.addEventListener('DOMContentLoaded', () => {
     artImg.className = 'track-artwork';
     artImg.src = trackMeta.artwork || tabFavIconUrl || '../icons/icon128.png';
     artImg.title = 'Click to jump & scroll to player ↗';
-    artImg.onerror = () => { artImg.src = '../icons/icon128.png'; };
+    artImg.onerror = () => {
+      if (tabFavIconUrl && artImg.src !== tabFavIconUrl) {
+        artImg.src = tabFavIconUrl;
+      } else {
+        artImg.src = '../icons/icon128.png';
+      }
+    };
     artImg.addEventListener('click', () => {
       chrome.runtime.sendMessage({ action: 'focusTab', targetTabId: tabId, targetIndex: primaryMedia.index || 0 });
     });
@@ -324,7 +352,7 @@ document.addEventListener('DOMContentLoaded', () => {
     textBlock.className = 'meta-text-block';
 
     const fullTitle = trackMeta.title || tabTitle || 'Untitled Media';
-    const fullArtist = trackMeta.artist || tabObj.appCategory?.name || 'Media Player';
+    const fullArtist = trackMeta.artist || '';
 
     const titleWrapper = document.createElement('div');
     titleWrapper.className = 'scroll-wrapper';
@@ -477,9 +505,12 @@ document.addEventListener('DOMContentLoaded', () => {
     playBtn.title = isPlaying ? 'Pause' : 'Play';
     playBtn.appendChild(createSVGElement(isPlaying ? SVG_ICONS.PAUSE : SVG_ICONS.PLAY));
 
-    // Lock optimistic play state to prevent background polling bounce
+    // Lock optimistic play state to prevent background polling bounce with 300ms click throttling
     playBtn.addEventListener('click', () => {
       const now = Date.now();
+      const lastClick = userClickTimeMap.get(tabId) || 0;
+      if (now - lastClick < 300) return; // Prevent rapid sub-300ms click desync
+
       const nextPlayingState = !row.classList.contains('is-playing');
 
       userClickTimeMap.set(tabId, now);
@@ -495,7 +526,8 @@ document.addEventListener('DOMContentLoaded', () => {
       chrome.runtime.sendMessage({
         action: 'controlMedia',
         targetTabId: tabId,
-        command: 'togglePlay'
+        command: 'togglePlay',
+        desiredIsPlaying: nextPlayingState
       });
     });
 
