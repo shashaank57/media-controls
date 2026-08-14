@@ -45,8 +45,8 @@ Build production zip packages for Chrome (`Manifest V3`) and Firefox (`Gecko`):
 npm run build
 ```
 The output zip archives will be placed in the `dist/` directory:
-- `dist/browser-media-controller-v1.0.1-chrome.zip`
-- `dist/browser-media-controller-v1.0.1-firefox.zip`
+- `dist/browser-media-controller-v1.0.2-chrome.zip`
+- `dist/browser-media-controller-v1.0.2-firefox.zip`
 
 ---
 

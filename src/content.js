@@ -215,12 +215,39 @@
       if (scArtist) domArtist = scArtist.trim();
       if (scArt) domArtwork = scArt;
     } else if (window.location.hostname.includes('youtube.com')) {
-      const ytmTitleEl = document.querySelector('.ytmusic-player-bar .title, ytmusic-player-bar .title');
-      const ytmBylineEl = document.querySelector('.ytmusic-player-bar .byline a, ytmusic-player-bar .byline a') || document.querySelector('.ytmusic-player-bar .byline, ytmusic-player-bar .byline');
-      const ytmArtEl = document.querySelector('.ytmusic-player-bar img.image, ytmusic-player-bar img');
-      if (ytmTitleEl && ytmTitleEl.textContent) domTitle = ytmTitleEl.textContent.trim();
-      if (ytmBylineEl && ytmBylineEl.textContent) domArtist = ytmBylineEl.textContent.trim();
-      if (ytmArtEl && ytmArtEl.src) domArtwork = ytmArtEl.src;
+      if (window.location.hostname.includes('music.youtube.com')) {
+        const ytmTitleEl = document.querySelector('.ytmusic-player-bar .title, ytmusic-player-bar .title');
+        const ytmBylineEl = document.querySelector('.ytmusic-player-bar .byline a, ytmusic-player-bar .byline a') || document.querySelector('.ytmusic-player-bar .byline, ytmusic-player-bar .byline');
+        const ytmArtEl = document.querySelector('.ytmusic-player-bar img.image, ytmusic-player-bar img');
+        if (ytmTitleEl && ytmTitleEl.textContent) domTitle = ytmTitleEl.textContent.trim();
+        if (ytmBylineEl && ytmBylineEl.textContent) domArtist = ytmBylineEl.textContent.trim();
+        if (ytmArtEl && ytmArtEl.src) domArtwork = ytmArtEl.src;
+      } else {
+        // Main YouTube Video Page (youtube.com/watch?v=...)
+        const ytTitleEl = document.querySelector('#title h1.ytd-watch-metadata, h1.ytd-video-primary-info-renderer, ytd-watch-metadata #title, #container h1.title');
+        const ytChannelEl = document.querySelector('#owner #channel-name a, #upload-info #channel-name a, #owner-name a, ytd-channel-name a');
+        
+        if (ytTitleEl && ytTitleEl.textContent) {
+          domTitle = ytTitleEl.textContent.trim();
+        } else if (document.title) {
+          domTitle = document.title.replace(/\s*-\s*YouTube$/i, '').trim();
+        }
+
+        if (ytChannelEl && ytChannelEl.textContent) {
+          domArtist = ytChannelEl.textContent.trim();
+        }
+
+        try {
+          const urlParams = new URLSearchParams(window.location.search);
+          const vParam = urlParams.get('v');
+          if (vParam) {
+            domArtwork = `https://i.ytimg.com/vi/${vParam}/hqdefault.jpg`;
+          } else {
+            const videoEl = document.querySelector('video');
+            if (videoEl && videoEl.poster) domArtwork = videoEl.poster;
+          }
+        } catch (e) {}
+      }
     }
 
     let metaTitle = interceptedMeta.title || (typeof navigator !== 'undefined' && navigator.mediaSession?.metadata?.title) || '';

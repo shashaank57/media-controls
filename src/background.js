@@ -228,6 +228,19 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       return true;
     }
   }
+
+  if (message.action === 'closeTab') {
+    if (message.targetTabId) {
+      recentlyPlayedMap.delete(message.targetTabId);
+      inMemoryCachedTabs = inMemoryCachedTabs.filter(t => t.tabId !== message.targetTabId);
+      chrome.tabs.remove(message.targetTabId).then(() => {
+        sendResponse({ success: true });
+      }).catch((err) => {
+        sendResponse({ success: false, error: err.message });
+      });
+      return true;
+    }
+  }
 });
 async function injectHooksScript(tabId) {
   try {

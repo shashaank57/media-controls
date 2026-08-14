@@ -16,51 +16,61 @@ html, body {
   overflow-y: auto;
   overflow-x: hidden;
   user-select: none;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(110, 118, 129, 0.35) transparent;
 }
 
-/* Custom Scrollbar for Extension Window */
+/* Custom Non-Intrusive Floating Scrollbar */
 body::-webkit-scrollbar {
   width: 6px;
 }
 
-body::-webkit-scrollbar-thumb {
-  background-color: #30363d;
-  border-radius: 6px;
+body::-webkit-scrollbar-track {
+  background: transparent;
 }
 
-/* Header Bar */
+body::-webkit-scrollbar-thumb {
+  background-color: rgba(110, 118, 129, 0.35);
+  border-radius: 8px;
+}
+
+body::-webkit-scrollbar-thumb:hover {
+  background-color: rgba(240, 246, 252, 0.5);
+}
+
+/* Header Bar (Compact & Sleek) */
 .header {
-  padding: 12px 16px;
+  padding: 8px 12px;
   background-color: #161b22;
   border-bottom: 1px solid #30363d;
   position: sticky;
   top: 0;
   z-index: 10;
-  height: 52px;
-  min-height: 52px;
+  height: 42px;
+  min-height: 42px;
 }
 
 .brand {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
 }
 
 .logo {
-  width: 28px;
-  height: 28px;
+  width: 22px;
+  height: 22px;
   display: flex;
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
-  border-radius: 8px;
+  border-radius: 6px;
 }
 
 .header-logo-img {
-  width: 28px;
-  height: 28px;
+  width: 22px;
+  height: 22px;
   object-fit: contain;
-  border-radius: 8px;
+  border-radius: 6px;
 }
 
 .title-group {
@@ -71,41 +81,42 @@ body::-webkit-scrollbar-thumb {
 }
 
 h1 {
-  font-size: 14px;
+  font-size: 13px;
   font-weight: 600;
   color: #f0f6fc;
   letter-spacing: -0.2px;
 }
 
 .tab-badge {
-  font-size: 11px;
+  font-size: 10.5px;
   font-weight: 500;
   color: #8b949e;
   background-color: #21262d;
   border: 1px solid #30363d;
-  padding: 2px 8px;
-  border-radius: 6px;
+  padding: 1px 6px;
+  border-radius: 5px;
 }
 
-/* Container & Cards with Smooth Rounded Corners (14px) */
+/* Container & Cards with Wider Dimensions (Reduced 8px Margin) */
 .container {
-  padding: 12px;
+  padding: 8px 10px 8px 8px;
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 8px;
   min-height: 120px;
 }
 
-/* Single Unified App Container Card with 14px Rounded Corners */
+/* Single Unified App Container Card with Refined Shadows & Border */
 .app-card {
   background-color: #161b22;
   border: 1px solid #30363d;
-  border-radius: 14px;
+  border-radius: 10px;
   overflow: hidden;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.25);
 }
 
 .app-card-header {
-  padding: 8px 14px;
+  padding: 7px 12px;
   background-color: #1c2128;
   border-bottom: 1px solid #21262d;
   font-size: 11px;
@@ -115,9 +126,9 @@ h1 {
   align-items: center;
   gap: 6px;
   text-transform: uppercase;
-  letter-spacing: 0.3px;
-  height: 32px;
-  min-height: 32px;
+  letter-spacing: 0.4px;
+  height: 30px;
+  min-height: 30px;
 }
 
 .app-card-header .app-icon {
@@ -138,16 +149,48 @@ h1 {
   min-height: 146px;
   max-height: 146px;
   position: relative;
-  transition: background-color 0.15s ease;
+  transition: background-color 0.15s ease, opacity 0.18s ease, transform 0.18s ease;
 }
 
 .media-item-row:last-child {
   border-bottom: none;
 }
 
+/* Close / Remove Tab Button (Top-Right X) */
+.btn-close {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+  background-color: transparent;
+  border: 1px solid transparent;
+  color: #8b949e;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  opacity: 0.4;
+  transition: all 0.18s cubic-bezier(0.4, 0, 0.2, 1);
+  z-index: 5;
+  padding: 0;
+}
+
+.media-item-row:hover .btn-close {
+  opacity: 0.85;
+}
+
+.btn-close:hover {
+  opacity: 1 !important;
+  background-color: rgba(248, 81, 73, 0.15);
+  color: #f85149;
+  border-color: rgba(248, 81, 73, 0.4);
+}
+
 /* Active Playing Row Highlight */
 .media-item-row.is-playing {
-  background-color: rgba(240, 246, 252, 0.04);
+  background-color: rgba(240, 246, 252, 0.035);
 }
 
 /* Floating Left Active Pill Indicator with Rounded Corners */
@@ -155,8 +198,8 @@ h1 {
   content: '';
   position: absolute;
   left: 4px;
-  top: 8px;
-  bottom: 8px;
+  top: 10px;
+  bottom: 10px;
   width: 3.5px;
   background-color: #f0f6fc;
   border-radius: 4px;
@@ -166,12 +209,12 @@ h1 {
 .tab-header {
   display: flex;
   align-items: center;
-  gap: 14px;
+  gap: 12px;
   height: 80px;
   min-height: 80px;
 }
 
-/* Fixed 80px Cover Art Photo with Smooth 10px Rounded Corners */
+/* Fixed 80px Cover Art Photo with Smooth 8px Rounded Corners & Subtle Hover Lift */
 .track-artwork {
   width: 80px;
   height: 80px;
@@ -179,25 +222,27 @@ h1 {
   min-height: 80px;
   max-width: 80px;
   max-height: 80px;
-  border-radius: 10px;
+  border-radius: 8px;
   object-fit: cover;
   flex-shrink: 0;
   border: 1px solid #30363d;
   background-color: #0d1117;
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.4);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.35);
   cursor: pointer;
-  transition: border-color 0.15s ease, box-shadow 0.15s ease, opacity 0.15s ease;
+  transition: transform 0.15s ease, border-color 0.15s ease, box-shadow 0.15s ease, opacity 0.15s ease;
 }
 
 .track-artwork:hover {
+  transform: translateY(-1px);
   border-color: #f0f6fc;
-  box-shadow: 0 0 10px rgba(240, 246, 252, 0.25);
-  opacity: 0.9;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.45);
+  opacity: 0.95;
 }
 
 .track-artwork:active {
+  transform: translateY(0);
   border-color: #8b949e;
-  opacity: 0.75;
+  opacity: 0.8;
 }
 
 /* Right Column Beside Photo: Title, Artist, Volume & Speed */
@@ -532,7 +577,7 @@ input[type="range"]::-moz-range-thumb {
 
 /* Full-Width Split Footer Bar with Hover Text Reveal */
 .footer-bar {
-  padding: 8px 14px;
+  padding: 8px 12px;
   background-color: #161b22;
   border-top: 1px solid #21262d;
   display: flex;
@@ -547,21 +592,22 @@ input[type="range"]::-moz-range-thumb {
 }
 
 .footer-btn {
-  display: flex;
+  display: inline-flex;
   align-items: center;
   justify-content: center;
   flex: 1;
-  height: 30px;
-  padding: 0 10px;
-  border-radius: 8px;
+  height: 28px;
+  padding: 0 12px;
+  border-radius: 6px;
   font-size: 11px;
   font-weight: 500;
   text-decoration: none;
-  transition: all 0.25s cubic-bezier(0.4, 0, 0.2, 1);
+  transition: all 0.2s cubic-bezier(0.4, 0, 0.2, 1);
   cursor: pointer;
   border: 1px solid transparent;
   overflow: hidden;
   white-space: nowrap;
+  box-sizing: border-box;
 }
 
 .footer-btn svg {
@@ -574,12 +620,12 @@ input[type="range"]::-moz-range-thumb {
   overflow: hidden;
   white-space: nowrap;
   display: inline-block;
-  transition: max-width 0.25s cubic-bezier(0.4, 0, 0.2, 1), opacity 0.2s ease, margin 0.2s ease;
+  transition: max-width 0.2s cubic-bezier(0.4, 0, 0.2, 1), opacity 0.15s ease, margin 0.15s ease;
   margin-left: 0;
 }
 
 .footer-btn:hover span {
-  max-width: 140px;
+  max-width: 120px;
   opacity: 1;
   margin-left: 6px;
 }

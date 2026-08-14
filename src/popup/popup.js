@@ -23,9 +23,9 @@ document.addEventListener('DOMContentLoaded', () => {
   }
 
   function createSVGElement(svgString) {
-    const template = document.createElement('template');
-    template.innerHTML = svgString.trim();
-    return template.content.firstChild;
+    const parser = new DOMParser();
+    const doc = parser.parseFromString(svgString.trim(), 'text/html');
+    return doc.body.firstChild;
   }
 
   // Smooth Mute Slider Glide Micro-Animation
@@ -123,7 +123,7 @@ document.addEventListener('DOMContentLoaded', () => {
     } else {
       // Grace period: Don't wipe DOM on single 300ms poll gap
       if ((Date.now() - lastNonEmptyTimestamp) > 1200) {
-        container.innerHTML = '';
+        container.replaceChildren();
         emptyState.classList.remove('hidden');
         if (activeCountBadge) activeCountBadge.textContent = '0 Active';
       }
@@ -283,8 +283,7 @@ document.addEventListener('DOMContentLoaded', () => {
         const currentIconIsPause = playBtn.querySelector('rect') !== null;
         if (currentIconIsPause !== effectiveIsPlaying) {
           playBtn.title = effectiveIsPlaying ? 'Pause' : 'Play';
-          playBtn.innerHTML = '';
-          playBtn.appendChild(createSVGElement(effectiveIsPlaying ? SVG_ICONS.PAUSE : SVG_ICONS.PLAY));
+          playBtn.replaceChildren(createSVGElement(effectiveIsPlaying ? SVG_ICONS.PAUSE : SVG_ICONS.PLAY));
         }
       }
 
@@ -297,8 +296,7 @@ document.addEventListener('DOMContentLoaded', () => {
       if (muteBtn && !isMuteClickLockActive) {
         muteBtn.classList.toggle('is-muted', primaryMedia.muted);
         muteBtn.title = primaryMedia.muted ? 'Unmute' : 'Mute';
-        muteBtn.innerHTML = '';
-        muteBtn.appendChild(createSVGElement(primaryMedia.muted ? SVG_ICONS.MUTE : SVG_ICONS.UNMUTE));
+        muteBtn.replaceChildren(createSVGElement(primaryMedia.muted ? SVG_ICONS.MUTE : SVG_ICONS.UNMUTE));
       }
       if (volRange && !volRange.matches(':focus') && !isMuteClickLockActive) {
         volRange.value = primaryMedia.muted ? '0' : (primaryMedia.volume !== undefined ? primaryMedia.volume : '1');
@@ -418,8 +416,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
       animateVolumeSlider(volRange, targetVolume, 220);
 
-      muteBtn.innerHTML = '';
-      muteBtn.appendChild(createSVGElement(nextMutedState ? SVG_ICONS.MUTE : SVG_ICONS.UNMUTE));
+      muteBtn.replaceChildren(createSVGElement(nextMutedState ? SVG_ICONS.MUTE : SVG_ICONS.UNMUTE));
 
       if (nextMutedState) {
         chrome.runtime.sendMessage({ action: 'controlMedia', targetTabId: tabId, command: 'toggleMute' });
@@ -520,8 +517,7 @@ document.addEventListener('DOMContentLoaded', () => {
       console.log(`[GMC-USER-CLICK @ ${timeStr}] Tab #${tabId} Play/Pause clicked ➔ Optimistic state set to: ${nextPlayingState ? 'PLAYING ▶' : 'PAUSED ❚❚'} | Lock: +8000ms`);
 
       row.classList.toggle('is-playing', nextPlayingState);
-      playBtn.innerHTML = '';
-      playBtn.appendChild(createSVGElement(nextPlayingState ? SVG_ICONS.PAUSE : SVG_ICONS.PLAY));
+      playBtn.replaceChildren(createSVGElement(nextPlayingState ? SVG_ICONS.PAUSE : SVG_ICONS.PLAY));
 
       chrome.runtime.sendMessage({
         action: 'controlMedia',
@@ -579,6 +575,30 @@ document.addEventListener('DOMContentLoaded', () => {
     bottomRow.appendChild(seekContainer);
 
     row.appendChild(bottomRow);
+
+    // Close / Remove Tab Button (Top-Right X)
+    const closeBtn = document.createElement('button');
+    closeBtn.className = 'btn-close';
+    closeBtn.title = 'Close Tab';
+    closeBtn.appendChild(createSVGElement('<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>'));
+    
+    closeBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      console.log(`[GMC-USER-CLICK] Close tab clicked for Tab #${tabId}`);
+      row.style.opacity = '0';
+      row.style.transform = 'scale(0.95)';
+      row.style.transition = 'all 0.18s ease';
+      setTimeout(() => {
+        const appCard = row.closest('.app-card');
+        row.remove();
+        if (appCard && !appCard.querySelector('.media-item-row')) {
+          appCard.remove();
+        }
+      }, 180);
+      chrome.runtime.sendMessage({ action: 'closeTab', targetTabId: tabId });
+    });
+
+    row.appendChild(closeBtn);
 
     return row;
   }
