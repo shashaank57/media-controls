@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Media Controls",
-  "version": "1.0.2",
+  "version": "1.0.3",
   "description": "Centralized browser hub to control audio/video playback, speed, volume, and track navigation across open tabs.",
   "homepage_url": "https://github.com/shashaank57/media-controls",
   "permissions": [
@@ -18,6 +18,15 @@
     "scripts": ["background.js"]
   },
   "content_scripts": [
+    {
+      "matches": [
+        "<all_urls>"
+      ],
+      "js": ["injected-hooks.js"],
+      "run_at": "document_start",
+      "all_frames": true,
+      "world": "MAIN"
+    },
     {
       "matches": [
         "<all_urls>"

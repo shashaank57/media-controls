@@ -1,6 +1,6 @@
 {
   "name": "browser-media-controller",
-  "version": "1.0.2",
+  "version": "1.0.3",
   "description": "Centralized browser extension to control video and audio playback, speed, volume, and Picture-in-Picture across all open tabs.",
   "main": "src/background.js",
   "homepage": "https://github.com/shashaank57/media-controls",
@@ -17,6 +17,8 @@
   },
   "scripts": {
     "test": "node tests/test-runner.js",
+    "test:e2e": "node tests/e2e-browser.test.js",
+    "test:e2e:firefox": "node tests/e2e-firefox.test.js",
     "build": "node scripts/build.js",
     "generate-icons": "node scripts/generate-icons.js"
   },

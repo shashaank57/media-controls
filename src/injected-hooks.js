@@ -5,19 +5,41 @@
 
   let activeMetadata = { title: '', artist: '', album: '', artwork: '', hasRealMediaSession: false };
   let activePosition = { duration: 0, position: 0, playbackRate: 1 };
+  let activePlaybackState = '';
   const actionHandlers = new Map(); // action -> function
 
-  // Dual W3C postMessage + CustomEvent cross-sandbox communication (Firefox Xray & Test Suite safe)
+  // Prefer postMessage (Firefox Xray safe). Only fall back to CustomEvent if postMessage is unavailable.
   function postToContentScript(type, payload) {
     if (typeof window.postMessage === 'function') {
       try {
         window.postMessage({ source: 'GMC_MAIN_WORLD', type, payload }, '*');
+        return;
       } catch (e) {}
     }
     try {
-      const eventName = type === 'GMC_METADATA_UPDATE' ? 'gmc-metadata-update' : 'gmc-position-update';
+      let eventName = 'gmc-metadata-update';
+      if (type === 'GMC_POSITION_UPDATE') eventName = 'gmc-position-update';
+      else if (type === 'GMC_PLAYBACK_STATE_UPDATE') eventName = 'gmc-playback-state-update';
       window.dispatchEvent(new CustomEvent(eventName, { detail: payload }));
     } catch (e) {}
+  }
+
+  function extractMetadataPayload(meta) {
+    if (!meta || !meta.title) {
+      return { title: '', artist: '', album: '', artwork: '', hasRealMediaSession: false };
+    }
+    let artSrc = '';
+    if (meta.artwork && Array.isArray(meta.artwork) && meta.artwork.length > 0) {
+      const lastArt = meta.artwork[meta.artwork.length - 1];
+      artSrc = (lastArt && lastArt.src) ? lastArt.src : '';
+    }
+    return {
+      title: meta.title || '',
+      artist: meta.artist || '',
+      album: meta.album || '',
+      artwork: artSrc,
+      hasRealMediaSession: true
+    };
   }
 
   if (typeof navigator !== 'undefined' && navigator.mediaSession) {
@@ -25,7 +47,6 @@
 
     // 1. Intercept metadata property updates
     let currentMetadata = originalMediaSession.metadata || null;
-
     try {
       Object.defineProperty(originalMediaSession, 'metadata', {
         get() {
@@ -33,20 +54,8 @@
         },
         set(meta) {
           currentMetadata = meta;
-          if (meta && meta.title) {
-            let artSrc = '';
-            if (meta.artwork && Array.isArray(meta.artwork) && meta.artwork.length > 0) {
-              artSrc = meta.artwork[meta.artwork.length - 1].src || '';
-            }
-            activeMetadata = {
-              title: meta.title || '',
-              artist: meta.artist || '',
-              album: meta.album || '',
-              artwork: artSrc,
-              hasRealMediaSession: true
-            };
-            postToContentScript('GMC_METADATA_UPDATE', activeMetadata);
-          }
+          activeMetadata = extractMetadataPayload(meta);
+          postToContentScript('GMC_METADATA_UPDATE', activeMetadata);
         },
         configurable: true,
         enumerable: true
@@ -57,21 +66,33 @@
 
     // Capture initial metadata if already present
     if (originalMediaSession.metadata && originalMediaSession.metadata.title) {
-      const meta = originalMediaSession.metadata;
-      let artSrc = '';
-      if (meta.artwork && Array.isArray(meta.artwork) && meta.artwork.length > 0) {
-        artSrc = meta.artwork[meta.artwork.length - 1].src || '';
-      }
-      activeMetadata = {
-        title: meta.title || '',
-        artist: meta.artist || '',
-        album: meta.album || '',
-        artwork: artSrc,
-        hasRealMediaSession: true
-      };
+      activeMetadata = extractMetadataPayload(originalMediaSession.metadata);
     }
 
-    // 2. Intercept setActionHandler registrations
+    // 2. Intercept playbackState property updates
+    let currentPlaybackState = originalMediaSession.playbackState || 'none';
+    activePlaybackState = currentPlaybackState;
+    try {
+      Object.defineProperty(originalMediaSession, 'playbackState', {
+        get() {
+          return currentPlaybackState;
+        },
+        set(state) {
+          currentPlaybackState = state;
+          activePlaybackState = state || 'none';
+          postToContentScript('GMC_PLAYBACK_STATE_UPDATE', {
+            playbackState: activePlaybackState,
+            actions: Array.from(actionHandlers.keys())
+          });
+        },
+        configurable: true,
+        enumerable: true
+      });
+    } catch (e) {
+      // Property might be non-configurable
+    }
+
+    // 3. Intercept setActionHandler registrations
     const origSetActionHandler = originalMediaSession.setActionHandler;
     if (typeof origSetActionHandler === 'function') {
       originalMediaSession.setActionHandler = function (action, handler) {
@@ -84,7 +105,7 @@
       };
     }
 
-    // 3. Intercept setPositionState calls
+    // 4. Intercept setPositionState calls
     const origSetPositionState = originalMediaSession.setPositionState;
     if (typeof origSetPositionState === 'function') {
       originalMediaSession.setPositionState = function (state) {
@@ -101,15 +122,28 @@
     }
   }
 
+  // Deduplicate execution in case both channels ever fire for the same command
+  let lastActionKey = '';
+  let lastActionTime = 0;
+
   function handleExecuteAction(action, details) {
-    if (action && actionHandlers.has(action)) {
+    if (!action) return;
+    const now = Date.now();
+    const key = `${action}:${details && details.seekTime !== undefined ? details.seekTime : ''}`;
+    if (key === lastActionKey && (now - lastActionTime) < 80) {
+      return;
+    }
+    lastActionKey = key;
+    lastActionTime = now;
+
+    if (actionHandlers.has(action)) {
       try {
         actionHandlers.get(action)(details || {});
       } catch (err) {}
     }
   }
 
-  // 4. Listen via postMessage (Firefox Xray safe)
+  // 5. Listen via postMessage (Firefox Xray safe)
   window.addEventListener('message', (e) => {
     try {
       if (e.data && e.data.source === 'GMC_CONTENT_SCRIPT' && e.data.type === 'GMC_EXECUTE_ACTION') {

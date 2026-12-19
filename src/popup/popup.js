@@ -2,10 +2,54 @@ document.addEventListener('DOMContentLoaded', () => {
   const container = document.getElementById('media-tabs-list');
   const emptyState = document.getElementById('empty-state');
   const activeCountBadge = document.getElementById('active-media-count');
+  const ratingBar = document.getElementById('rating-bar');
+  const rateUpBtn = document.getElementById('rate-up-btn');
+  const rateDownBtn = document.getElementById('rate-down-btn');
+  const rateDismissBtn = document.getElementById('rate-dismiss-btn');
+
+  const RATING_THRESHOLD = 5;
+  const REVIEW_URL = 'https://github.com/shashaank57/media-controls';
+  const FEEDBACK_FORM_URL = 'https://docs.google.com/forms/d/e/1FAIpQLSeQpn2m7idaVyN6zwD3ANgK2fTpbS7obovtxKGI2tjmnZg9TQ/viewform?usp=dialog';
+
+  let controlActionCount = 0;
+  let ratingDismissed = false;
+
+  function updateRatingBar() {
+    if (!ratingBar) return;
+    const shouldShow = controlActionCount >= RATING_THRESHOLD && !ratingDismissed;
+    ratingBar.classList.toggle('hidden', !shouldShow);
+  }
+
+  function dismissRatingBar() {
+    ratingDismissed = true;
+    updateRatingBar();
+    if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.local) {
+      chrome.storage.local.set({ ratingDismissed: true });
+    }
+  }
+
+  function recordControlAction() {
+    if (ratingDismissed) return;
+    controlActionCount += 1;
+    updateRatingBar();
+    if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.local) {
+      chrome.storage.local.set({ controlActionCount });
+    }
+  }
+
+  if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.local) {
+    chrome.storage.local.get(['controlActionCount', 'ratingDismissed'], (data) => {
+      controlActionCount = Number(data?.controlActionCount) || 0;
+      ratingDismissed = Boolean(data?.ratingDismissed);
+      updateRatingBar();
+    });
+  }
 
   let isUserInteracting = false;
+  window.addEventListener('pointerup', () => { isUserInteracting = false; });
+  window.addEventListener('mouseup', () => { isUserInteracting = false; });
+  window.addEventListener('blur', () => { isUserInteracting = false; });
 
-  // Reusable SVG Icon Templates
   const SVG_ICONS = {
     PLAY: '<svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor"><polygon points="6 4 20 12 6 20 6 4"></polygon></svg>',
     PAUSE: '<svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor"><rect x="5" y="4" width="4" height="16" rx="1"></rect><rect x="15" y="4" width="4" height="16" rx="1"></rect></svg>',
@@ -15,10 +59,16 @@ document.addEventListener('DOMContentLoaded', () => {
     UNMUTE: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon><path d="M19.07 4.93a10 10 0 0 1 0 14.14M15.54 8.46a5 5 0 0 1 0 7.07"></path></svg>'
   };
 
+  const SPEED_OPTIONS = [0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 3.0, 4.0];
+  const OPTIMISTIC_LOCK_MS = 1200;
+
   function formatTime(seconds) {
     if (!seconds || isNaN(seconds) || seconds === Infinity) return '0:00';
-    const m = Math.floor(seconds / 60);
-    const s = Math.floor(seconds % 60);
+    const total = Math.max(0, Math.floor(seconds));
+    const h = Math.floor(total / 3600);
+    const m = Math.floor((total % 3600) / 60);
+    const s = total % 60;
+    if (h > 0) return `${h}:${m < 10 ? '0' : ''}${m}:${s < 10 ? '0' : ''}${s}`;
     return `${m}:${s < 10 ? '0' : ''}${s}`;
   }
 
@@ -28,8 +78,48 @@ document.addEventListener('DOMContentLoaded', () => {
     return doc.body.firstChild;
   }
 
+  function findAppCardByName(catName) {
+    const cards = container.querySelectorAll('.app-card');
+    for (let i = 0; i < cards.length; i++) {
+      if (cards[i].dataset.catName === catName) return cards[i];
+    }
+    return null;
+  }
+
+  function setSpeedSelectValue(speedSelect, rawRate) {
+    const rate = parseFloat(rawRate);
+    if (!Number.isFinite(rate) || rate <= 0) return;
+    const formatted = rate.toFixed(2);
+
+    // Match existing option within tiny tolerance
+    let matchedValue = null;
+    for (let i = 0; i < speedSelect.options.length; i++) {
+      const optVal = parseFloat(speedSelect.options[i].value);
+      if (Math.abs(optVal - rate) < 0.01) {
+        matchedValue = speedSelect.options[i].value;
+        break;
+      }
+    }
+
+    if (matchedValue !== null) {
+      if (speedSelect.value !== matchedValue) speedSelect.value = matchedValue;
+      return;
+    }
+
+    // Add a custom option for non-standard speeds so the select is never blank
+    let customOpt = speedSelect.querySelector('option[data-custom="true"]');
+    if (!customOpt) {
+      customOpt = document.createElement('option');
+      customOpt.dataset.custom = 'true';
+      speedSelect.appendChild(customOpt);
+    }
+    customOpt.value = formatted;
+    customOpt.textContent = `${Number(formatted)}x`;
+    speedSelect.value = formatted;
+  }
+
   // Smooth Mute Slider Glide Micro-Animation
-  function animateVolumeSlider(slider, targetVal, durationMs = 220) {
+  function animateVolumeSlider(slider, targetVal, durationMs = 200) {
     const startVal = parseFloat(slider.value) || 0;
     const startTime = performance.now();
 
@@ -96,10 +186,7 @@ document.addEventListener('DOMContentLoaded', () => {
       }, 1000);
     }
 
-    wrapper.addEventListener('mouseenter', () => {
-      startScrolling();
-    });
-
+    wrapper.addEventListener('mouseenter', startScrolling);
     wrapper.addEventListener('mouseleave', () => {
       clearInterval(scrollInterval);
       clearTimeout(initialPauseTimeout);
@@ -108,21 +195,59 @@ document.addEventListener('DOMContentLoaded', () => {
     });
   }
 
-  const lastKnownStateMap = new Map();
   const userClickTimeMap = new Map();  // tabId -> timestamp
   const userClickStateMap = new Map(); // tabId -> boolean (isPlaying)
+  const tabMetaMap = new Map();        // tabId -> latest { frameId, targetIndex }
 
   let lastNonEmptyTimestamp = Date.now();
 
+  function getEffectivePlayingState(tabId, bgIsPlaying, now) {
+    const clickTime = userClickTimeMap.get(tabId) || 0;
+    if (clickTime && (now - clickTime) < OPTIMISTIC_LOCK_MS) {
+      const desired = userClickStateMap.get(tabId);
+      if (bgIsPlaying === desired) {
+        userClickTimeMap.delete(tabId);
+        userClickStateMap.delete(tabId);
+        return bgIsPlaying;
+      }
+      return desired;
+    }
+    return bgIsPlaying;
+  }
+
+  function sendControlCommand(tabId, command, extra = {}, onDone) {
+    if (command !== 'setVolume' && command !== 'seek') {
+      recordControlAction();
+    }
+    const meta = tabMetaMap.get(tabId) || {};
+    chrome.runtime.sendMessage(
+      {
+        action: 'controlMedia',
+        targetTabId: tabId,
+        frameId: meta.frameId,
+        targetIndex: meta.targetIndex || 0,
+        command,
+        ...extra
+      },
+      (res) => {
+        if (chrome.runtime.lastError) {
+          if (onDone) onDone(null);
+          return;
+        }
+        if (onDone) onDone(res);
+      }
+    );
+  }
+
   function updatePopupView(response) {
-    const mediaTabs = (response && response.mediaTabs) ? response.mediaTabs : [];
+    const mediaTabs = (response && Array.isArray(response.mediaTabs)) ? response.mediaTabs : [];
+    const now = Date.now();
 
     if (mediaTabs.length > 0) {
-      lastNonEmptyTimestamp = Date.now();
+      lastNonEmptyTimestamp = now;
       emptyState.classList.add('hidden');
     } else {
-      // Grace period: Don't wipe DOM on single 300ms poll gap
-      if ((Date.now() - lastNonEmptyTimestamp) > 1200) {
+      if ((now - lastNonEmptyTimestamp) > 1200) {
         container.replaceChildren();
         emptyState.classList.remove('hidden');
         if (activeCountBadge) activeCountBadge.textContent = '0 Active';
@@ -130,68 +255,47 @@ document.addEventListener('DOMContentLoaded', () => {
       return;
     }
 
-    // 1. Detailed Diagnostic Scrollbar Logging with Card & Row Breakdown
-    const bodyScrollHeight = document.body.scrollHeight;
-    const bodyClientHeight = document.body.clientHeight;
-    const timeStr = `${new Date().toLocaleTimeString()}.${String(Date.now() % 1000).padStart(3, '0')}`;
-    
-    if (window.__GMC_LAST_SCROLL_HEIGHT__ !== bodyScrollHeight) {
-      const cardsBreakdown = Array.from(container.querySelectorAll('.app-card')).map(c => {
-        const cat = c.dataset.catName;
-        const rowHeights = Array.from(c.querySelectorAll('.media-item-row')).map(r => `Tab#${r.dataset.tabId}:${r.offsetHeight}px`).join(', ');
-        return `[Card "${cat}" (${c.offsetHeight}px) -> ${rowHeights}]`;
-      }).join(' | ');
-
-      console.log(`[GMC-SCROLLBAR-DEBUG @ ${timeStr}] Height shift: ${window.__GMC_LAST_SCROLL_HEIGHT__ || bodyClientHeight}px ➔ ${bodyScrollHeight}px (Client: ${bodyClientHeight}px) | Cards: ${cardsBreakdown || 'None'}`);
-      window.__GMC_LAST_SCROLL_HEIGHT__ = bodyScrollHeight;
-    }
-
-    // Log state changes ONLY when isPlaying actually toggles (zero 300ms poll spam!)
-    mediaTabs.forEach((t) => {
-      const clickTime = userClickTimeMap.get(t.tabId) || 0;
-      const isLocked = (Date.now() - clickTime) < 8000;
-      const effectiveIsPlaying = isLocked ? userClickStateMap.get(t.tabId) : t.isPlaying;
-      const prev = lastKnownStateMap.get(t.tabId);
-
-      if (prev !== undefined && prev !== effectiveIsPlaying) {
-        console.log(`[GMC-STATE-CHANGE @ ${timeStr}] Tab #${t.tabId} ("${t.trackMeta?.title || t.tabTitle}"): ${prev ? 'PLAYING ▶' : 'PAUSED ❚❚'} ➔ ${effectiveIsPlaying ? 'PLAYING ▶' : 'PAUSED ❚❚'} | lockActive: ${isLocked}`);
-      }
-      lastKnownStateMap.set(t.tabId, effectiveIsPlaying);
-    });
     if (activeCountBadge) {
-      const playingCount = mediaTabs.filter(t => t.isPlaying).length;
+      const playingCount = mediaTabs.filter((t) => getEffectivePlayingState(t.tabId, t.isPlaying, now)).length;
       activeCountBadge.textContent = `${playingCount} Active`;
     }
 
-    const currentTabIds = new Set(mediaTabs.map(t => t.tabId));
+    const currentTabIds = new Set(mediaTabs.map((t) => t.tabId));
 
-    // 2. Remove rows for tabs that no longer exist
+    // Remove rows for tabs that no longer exist
     container.querySelectorAll('.media-item-row').forEach((row) => {
       const id = parseInt(row.dataset.tabId, 10);
       if (!currentTabIds.has(id)) {
-        console.log(`[GMC-DOM-MUTATION @ ${timeStr}] Removed row for Tab #${id} (${row.offsetHeight}px tall)`);
         row.remove();
+        tabMetaMap.delete(id);
+        userClickTimeMap.delete(id);
+        userClickStateMap.delete(id);
       }
     });
 
     // Remove empty app cards
     container.querySelectorAll('.app-card').forEach((card) => {
       if (!card.querySelector('.media-item-row')) {
-        console.log(`[GMC-DOM-MUTATION @ ${timeStr}] Removed empty Card "${card.dataset.catName}" (${card.offsetHeight}px tall)`);
         card.remove();
       }
     });
 
-    // 3. Add or Update rows in-place (Zero full-container re-renders!)
+    // Group by platform/category
     const grouped = {};
     mediaTabs.forEach((t) => {
+      const primaryMedia = (t.media && t.media[0]) || {};
+      tabMetaMap.set(t.tabId, {
+        frameId: typeof t.frameId === 'number' ? t.frameId : undefined,
+        targetIndex: typeof primaryMedia.index === 'number' ? primaryMedia.index : 0
+      });
+
       const catKey = t.appCategory ? t.appCategory.name : 'Web Players';
       if (!grouped[catKey]) grouped[catKey] = [];
       grouped[catKey].push(t);
     });
 
     Object.keys(grouped).forEach((catName) => {
-      let appCard = container.querySelector(`.app-card[data-cat-name="${catName}"]`);
+      let appCard = findAppCardByName(catName);
       if (!appCard) {
         appCard = document.createElement('div');
         appCard.className = 'app-card';
@@ -199,7 +303,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
         const cardHeader = document.createElement('div');
         cardHeader.className = 'app-card-header';
-        
+
         const catIcon = document.createElement('img');
         catIcon.className = 'app-icon';
         catIcon.src = grouped[catName][0].tabFavIconUrl || '../icons/icon16.png';
@@ -213,7 +317,6 @@ document.addEventListener('DOMContentLoaded', () => {
         appCard.appendChild(cardHeader);
 
         container.appendChild(appCard);
-        console.log(`[GMC-DOM-MUTATION @ ${timeStr}] Created new App Card "${catName}"`);
       }
 
       grouped[catName].forEach((tabObj) => {
@@ -221,28 +324,19 @@ document.addEventListener('DOMContentLoaded', () => {
         if (!row) {
           row = createMediaItemRow(tabObj);
           appCard.appendChild(row);
-          const scrollWrapper = row.querySelector('.scroll-wrapper');
-          if (scrollWrapper) setupHoverScroll(scrollWrapper);
-          console.log(`[GMC-DOM-MUTATION @ ${timeStr}] Created new row for Tab #${tabObj.tabId} ("${tabObj.trackMeta?.title || tabObj.tabTitle}") under Card "${catName}"`);
+          row.querySelectorAll('.scroll-wrapper').forEach((w) => setupHoverScroll(w));
         }
       });
     });
 
-    // 3. Smooth in-place data updates for existing rows
     if (isUserInteracting) return;
-
-    const now = Date.now();
 
     mediaTabs.forEach((tabObj) => {
       const row = container.querySelector(`.media-item-row[data-tab-id="${tabObj.tabId}"]`);
       if (!row) return;
 
-      const primaryMedia = tabObj.media[0] || {};
-
-      // Check play/pause optimistic click lock (within 8.0s so background poll never overrides user toggle)
-      const clickTime = userClickTimeMap.get(tabObj.tabId) || 0;
-      const isUserClickLockActive = (now - clickTime) < 8000;
-      const effectiveIsPlaying = isUserClickLockActive ? userClickStateMap.get(tabObj.tabId) : tabObj.isPlaying;
+      const primaryMedia = (tabObj.media && tabObj.media[0]) || {};
+      const effectiveIsPlaying = getEffectivePlayingState(tabObj.tabId, tabObj.isPlaying, now);
 
       row.classList.toggle('is-playing', effectiveIsPlaying);
 
@@ -256,28 +350,37 @@ document.addEventListener('DOMContentLoaded', () => {
       if (titleEl && displayTitle && titleEl.textContent.trim() !== displayTitle.trim()) {
         titleEl.textContent = displayTitle;
         const titleWrapper = titleEl.closest('.scroll-wrapper');
-        if (titleWrapper) titleWrapper.dataset.scrollBound = 'false';
+        if (titleWrapper) {
+          titleWrapper.dataset.scrollBound = 'false';
+          setupHoverScroll(titleWrapper);
+        }
       }
-      if (artistEl && displayArtist && artistEl.textContent.trim() !== displayArtist.trim()) {
+      if (artistEl && artistEl.textContent.trim() !== displayArtist.trim()) {
         artistEl.textContent = displayArtist;
         const artistWrapper = artistEl.closest('.scroll-wrapper');
-        if (artistWrapper) artistWrapper.dataset.scrollBound = 'false';
+        if (artistWrapper) {
+          artistWrapper.dataset.scrollBound = 'false';
+          setupHoverScroll(artistWrapper);
+        }
       }
-      if (artImg && tabObj.trackMeta.artwork && artImg.src !== tabObj.trackMeta.artwork) {
+      if (artImg && tabObj.trackMeta?.artwork && artImg.src !== tabObj.trackMeta.artwork) {
         artImg.src = tabObj.trackMeta.artwork;
       }
 
       const seekRange = row.querySelector('.seek-range');
       const timeText = row.querySelector('.time-text');
-      if (seekRange && !seekRange.matches(':focus')) {
-        seekRange.max = primaryMedia.duration || '100';
-        seekRange.value = primaryMedia.currentTime || '0';
+      const duration = Number.isFinite(primaryMedia.duration) && primaryMedia.duration > 0 ? primaryMedia.duration : 0;
+      const currentTime = Number.isFinite(primaryMedia.currentTime) && primaryMedia.currentTime >= 0 ? primaryMedia.currentTime : 0;
+
+      if (seekRange && !seekRange.matches(':active') && !seekRange.matches(':focus')) {
+        seekRange.max = duration > 0 ? duration : 100;
+        seekRange.value = Math.min(currentTime, parseFloat(seekRange.max));
+        seekRange.disabled = duration <= 0;
       }
-      if (timeText) {
-        timeText.textContent = `${formatTime(primaryMedia.currentTime)} / ${formatTime(primaryMedia.duration)}`;
+      if (timeText && (!seekRange || !seekRange.matches(':active'))) {
+        timeText.textContent = `${formatTime(currentTime)} / ${formatTime(duration)}`;
       }
 
-      // Symmetrical Play/Pause Icons Update
       const playBtn = row.querySelector('.play-btn');
       if (playBtn) {
         const currentIconIsPause = playBtn.querySelector('rect') !== null;
@@ -287,50 +390,46 @@ document.addEventListener('DOMContentLoaded', () => {
         }
       }
 
-      // Mute Button Update
       const muteBtn = row.querySelector('.mute-btn');
       const volRange = row.querySelector('.vol-range');
       const userMuteClickTime = parseInt(row.dataset.userMuteClickTime || '0', 10);
-      const isMuteClickLockActive = (now - userMuteClickTime) < 3000;
+      const isMuteClickLockActive = (now - userMuteClickTime) < 1200;
 
       if (muteBtn && !isMuteClickLockActive) {
-        muteBtn.classList.toggle('is-muted', primaryMedia.muted);
-        muteBtn.title = primaryMedia.muted ? 'Unmute' : 'Mute';
-        muteBtn.replaceChildren(createSVGElement(primaryMedia.muted ? SVG_ICONS.MUTE : SVG_ICONS.UNMUTE));
+        const isMuted = !!primaryMedia.muted;
+        const currentIconIsMute = muteBtn.classList.contains('is-muted');
+        if (currentIconIsMute !== isMuted) {
+          muteBtn.classList.toggle('is-muted', isMuted);
+          muteBtn.title = isMuted ? 'Unmute' : 'Mute';
+          muteBtn.replaceChildren(createSVGElement(isMuted ? SVG_ICONS.MUTE : SVG_ICONS.UNMUTE));
+        }
       }
-      if (volRange && !volRange.matches(':focus') && !isMuteClickLockActive) {
+      if (volRange && !volRange.matches(':active') && !volRange.matches(':focus') && !isMuteClickLockActive) {
         volRange.value = primaryMedia.muted ? '0' : (primaryMedia.volume !== undefined ? primaryMedia.volume : '1');
       }
 
       const speedSelect = row.querySelector('.speed-select');
       if (speedSelect && !speedSelect.matches(':focus')) {
-        const rate = (primaryMedia.playbackRate || 1.0).toFixed(2);
-        if (speedSelect.value !== rate) {
-          speedSelect.value = rate;
-        }
+        setSpeedSelectValue(speedSelect, primaryMedia.playbackRate || 1.0);
       }
     });
   }
 
   function createMediaItemRow(tabObj) {
     const { tabId, tabTitle, tabFavIconUrl, isPlaying: bgIsPlaying, trackMeta, media } = tabObj;
-    const primaryMedia = media[0] || {};
-
-    const clickTime = userClickTimeMap.get(tabId) || 0;
-    const isClickLockActive = (Date.now() - clickTime) < 8000;
-    const isPlaying = isClickLockActive ? userClickStateMap.get(tabId) : bgIsPlaying;
+    const primaryMedia = (media && media[0]) || {};
+    const isPlaying = getEffectivePlayingState(tabId, bgIsPlaying, Date.now());
 
     const row = document.createElement('div');
     row.className = `media-item-row ${isPlaying ? 'is-playing' : ''}`;
     row.dataset.tabId = tabId.toString();
 
-    // 1. Top Section: Artwork on Left + (Title, Artist, Volume & Speed) Beside Artwork
     const header = document.createElement('div');
     header.className = 'tab-header';
 
     const artImg = document.createElement('img');
     artImg.className = 'track-artwork';
-    artImg.src = trackMeta.artwork || tabFavIconUrl || '../icons/icon128.png';
+    artImg.src = trackMeta?.artwork || tabFavIconUrl || '../icons/icon128.png';
     artImg.title = 'Click to jump & scroll to player ↗';
     artImg.onerror = () => {
       if (tabFavIconUrl && artImg.src !== tabFavIconUrl) {
@@ -340,7 +439,8 @@ document.addEventListener('DOMContentLoaded', () => {
       }
     };
     artImg.addEventListener('click', () => {
-      chrome.runtime.sendMessage({ action: 'focusTab', targetTabId: tabId, targetIndex: primaryMedia.index || 0 });
+      const meta = tabMetaMap.get(tabId) || {};
+      chrome.runtime.sendMessage({ action: 'focusTab', targetTabId: tabId, targetIndex: meta.targetIndex || 0 });
     });
 
     const metaGroup = document.createElement('div');
@@ -349,15 +449,16 @@ document.addEventListener('DOMContentLoaded', () => {
     const textBlock = document.createElement('div');
     textBlock.className = 'meta-text-block';
 
-    const fullTitle = trackMeta.title || tabTitle || 'Untitled Media';
-    const fullArtist = trackMeta.artist || '';
+    const fullTitle = trackMeta?.title || tabTitle || 'Untitled Media';
+    const fullArtist = trackMeta?.artist || '';
 
     const titleWrapper = document.createElement('div');
     titleWrapper.className = 'scroll-wrapper';
     titleWrapper.title = 'Click to jump & scroll to player ↗';
     titleWrapper.style.cursor = 'pointer';
     titleWrapper.addEventListener('click', () => {
-      chrome.runtime.sendMessage({ action: 'focusTab', targetTabId: tabId, targetIndex: primaryMedia.index || 0 });
+      const meta = tabMetaMap.get(tabId) || {};
+      chrome.runtime.sendMessage({ action: 'focusTab', targetTabId: tabId, targetIndex: meta.targetIndex || 0 });
     });
 
     const title = document.createElement('span');
@@ -376,7 +477,7 @@ document.addEventListener('DOMContentLoaded', () => {
     textBlock.appendChild(titleWrapper);
     textBlock.appendChild(artistWrapper);
 
-    // Volume & Speed Control Row Inline Beside Photo
+    // Volume & Speed Control Row
     const volSpeedRow = document.createElement('div');
     volSpeedRow.className = 'volume-speed-row';
 
@@ -397,46 +498,45 @@ document.addEventListener('DOMContentLoaded', () => {
     volRange.value = primaryMedia.muted ? '0' : (primaryMedia.volume !== undefined ? primaryMedia.volume : '1');
     volRange.title = 'Volume';
 
-    // Click Mute with Remembered Previous Volume & Smooth Gliding Micro-Animation
     muteBtn.addEventListener('click', () => {
       row.dataset.userMuteClickTime = Date.now().toString();
-
       const nextMutedState = !muteBtn.classList.contains('is-muted');
       muteBtn.classList.toggle('is-muted', nextMutedState);
+      muteBtn.title = nextMutedState ? 'Unmute' : 'Mute';
 
       let targetVolume = 0;
       if (nextMutedState) {
         const curVal = parseFloat(volRange.value);
         if (curVal > 0) row.dataset.preMuteVolume = curVal.toString();
-        targetVolume = 0;
       } else {
         targetVolume = parseFloat(row.dataset.preMuteVolume || '1');
         if (targetVolume <= 0) targetVolume = 1;
       }
 
-      animateVolumeSlider(volRange, targetVolume, 220);
-
+      animateVolumeSlider(volRange, targetVolume, 200);
       muteBtn.replaceChildren(createSVGElement(nextMutedState ? SVG_ICONS.MUTE : SVG_ICONS.UNMUTE));
 
       if (nextMutedState) {
-        chrome.runtime.sendMessage({ action: 'controlMedia', targetTabId: tabId, command: 'toggleMute' });
+        sendControlCommand(tabId, 'toggleMute');
       } else {
-        chrome.runtime.sendMessage({ action: 'controlMedia', targetTabId: tabId, command: 'setVolume', value: targetVolume });
+        sendControlCommand(tabId, 'setVolume', { value: targetVolume });
       }
     });
 
-    volRange.addEventListener('change', (e) => {
+    volRange.addEventListener('pointerdown', () => { isUserInteracting = true; });
+    volRange.addEventListener('input', (e) => {
       row.dataset.userMuteClickTime = Date.now().toString();
       const newVol = parseFloat(e.target.value);
-      muteBtn.classList.toggle('is-muted', newVol === 0);
+      const isMuted = newVol === 0;
+      muteBtn.classList.toggle('is-muted', isMuted);
+      muteBtn.title = isMuted ? 'Unmute' : 'Mute';
+      muteBtn.replaceChildren(createSVGElement(isMuted ? SVG_ICONS.MUTE : SVG_ICONS.UNMUTE));
       if (newVol > 0) row.dataset.preMuteVolume = newVol.toString();
-
-      chrome.runtime.sendMessage({
-        action: 'controlMedia',
-        targetTabId: tabId,
-        command: 'setVolume',
-        value: e.target.value
-      });
+      sendControlCommand(tabId, 'setVolume', { value: newVol });
+    });
+    volRange.addEventListener('change', (e) => {
+      isUserInteracting = false;
+      sendControlCommand(tabId, 'setVolume', { value: parseFloat(e.target.value) });
     });
 
     volGroup.appendChild(muteBtn);
@@ -445,26 +545,16 @@ document.addEventListener('DOMContentLoaded', () => {
     const speedSelect = document.createElement('select');
     speedSelect.className = 'speed-select';
     speedSelect.title = 'Playback Speed';
-    const speedOptions = [0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 3.0, 4.0];
-    const currentRate = parseFloat((primaryMedia.playbackRate || 1.0).toFixed(2));
-
-    speedOptions.forEach((spd) => {
+    SPEED_OPTIONS.forEach((spd) => {
       const opt = document.createElement('option');
       opt.value = spd.toFixed(2);
       opt.textContent = `${spd}x`;
-      if (Math.abs(currentRate - spd) < 0.05) {
-        opt.selected = true;
-      }
       speedSelect.appendChild(opt);
     });
+    setSpeedSelectValue(speedSelect, primaryMedia.playbackRate || 1.0);
 
     speedSelect.addEventListener('change', (e) => {
-      chrome.runtime.sendMessage({
-        action: 'controlMedia',
-        targetTabId: tabId,
-        command: 'setSpeed',
-        value: e.target.value
-      });
+      sendControlCommand(tabId, 'setSpeed', { value: e.target.value });
     });
 
     volSpeedRow.appendChild(volGroup);
@@ -475,10 +565,9 @@ document.addEventListener('DOMContentLoaded', () => {
 
     header.appendChild(artImg);
     header.appendChild(metaGroup);
-
     row.appendChild(header);
 
-    // 2. Bottom Row: Playback Controls (Prev, Play, Next) + Duration Seek Bar
+    // Bottom Row: Playback Controls + Seek Bar
     const bottomRow = document.createElement('div');
     bottomRow.className = 'controls-bottom-inline';
 
@@ -490,10 +579,8 @@ document.addEventListener('DOMContentLoaded', () => {
     prevBtn.title = 'Previous Track';
     prevBtn.appendChild(createSVGElement(SVG_ICONS.PREV));
     prevBtn.addEventListener('click', () => {
-      chrome.runtime.sendMessage({
-        action: 'controlMedia',
-        targetTabId: tabId,
-        command: 'prevTrack'
+      sendControlCommand(tabId, 'prevTrack', {}, () => {
+        setTimeout(refreshMediaList, 250);
       });
     });
 
@@ -502,28 +589,31 @@ document.addEventListener('DOMContentLoaded', () => {
     playBtn.title = isPlaying ? 'Pause' : 'Play';
     playBtn.appendChild(createSVGElement(isPlaying ? SVG_ICONS.PAUSE : SVG_ICONS.PLAY));
 
-    // Lock optimistic play state to prevent background polling bounce with 300ms click throttling
     playBtn.addEventListener('click', () => {
       const now = Date.now();
       const lastClick = userClickTimeMap.get(tabId) || 0;
-      if (now - lastClick < 300) return; // Prevent rapid sub-300ms click desync
+      if (now - lastClick < 200) return;
 
-      const nextPlayingState = !row.classList.contains('is-playing');
+      const prevPlayingState = row.classList.contains('is-playing');
+      const nextPlayingState = !prevPlayingState;
 
       userClickTimeMap.set(tabId, now);
       userClickStateMap.set(tabId, nextPlayingState);
 
-      const timeStr = `${new Date().toLocaleTimeString()}.${String(now % 1000).padStart(3, '0')}`;
-      console.log(`[GMC-USER-CLICK @ ${timeStr}] Tab #${tabId} Play/Pause clicked ➔ Optimistic state set to: ${nextPlayingState ? 'PLAYING ▶' : 'PAUSED ❚❚'} | Lock: +8000ms`);
-
       row.classList.toggle('is-playing', nextPlayingState);
+      playBtn.title = nextPlayingState ? 'Pause' : 'Play';
       playBtn.replaceChildren(createSVGElement(nextPlayingState ? SVG_ICONS.PAUSE : SVG_ICONS.PLAY));
 
-      chrome.runtime.sendMessage({
-        action: 'controlMedia',
-        targetTabId: tabId,
-        command: 'togglePlay',
-        desiredIsPlaying: nextPlayingState
+      sendControlCommand(tabId, 'togglePlay', { desiredIsPlaying: nextPlayingState }, (res) => {
+        if (res && res.success === false) {
+          // Revert immediately if command failed
+          userClickTimeMap.delete(tabId);
+          userClickStateMap.delete(tabId);
+          row.classList.toggle('is-playing', prevPlayingState);
+          playBtn.title = prevPlayingState ? 'Pause' : 'Play';
+          playBtn.replaceChildren(createSVGElement(prevPlayingState ? SVG_ICONS.PAUSE : SVG_ICONS.PLAY));
+        }
+        setTimeout(refreshMediaList, 200);
       });
     });
 
@@ -532,10 +622,8 @@ document.addEventListener('DOMContentLoaded', () => {
     nextBtn.title = 'Next Track';
     nextBtn.appendChild(createSVGElement(SVG_ICONS.NEXT));
     nextBtn.addEventListener('click', () => {
-      chrome.runtime.sendMessage({
-        action: 'controlMedia',
-        targetTabId: tabId,
-        command: 'nextTrack'
+      sendControlCommand(tabId, 'nextTrack', {}, () => {
+        setTimeout(refreshMediaList, 250);
       });
     });
 
@@ -551,29 +639,31 @@ document.addEventListener('DOMContentLoaded', () => {
     seekRange.className = 'seek-range';
     seekRange.title = 'Seek Position';
     seekRange.min = '0';
-    seekRange.max = primaryMedia.duration || '100';
-    seekRange.value = primaryMedia.currentTime || '0';
-    seekRange.addEventListener('mousedown', () => { isUserInteracting = true; });
-    seekRange.addEventListener('mouseup', () => { isUserInteracting = false; });
-    seekRange.addEventListener('change', (e) => {
-      chrome.runtime.sendMessage({
-        action: 'controlMedia',
-        targetTabId: tabId,
-        command: 'seek',
-        value: e.target.value
-      });
-    });
+    const initialDuration = Number.isFinite(primaryMedia.duration) && primaryMedia.duration > 0 ? primaryMedia.duration : 0;
+    seekRange.max = initialDuration > 0 ? initialDuration : 100;
+    seekRange.value = primaryMedia.currentTime || 0;
+    seekRange.disabled = initialDuration <= 0;
 
     const timeText = document.createElement('span');
     timeText.className = 'time-text';
-    timeText.textContent = `${formatTime(primaryMedia.currentTime)} / ${formatTime(primaryMedia.duration)}`;
+    timeText.textContent = `${formatTime(primaryMedia.currentTime)} / ${formatTime(initialDuration)}`;
+
+    seekRange.addEventListener('pointerdown', () => { isUserInteracting = true; });
+    seekRange.addEventListener('input', (e) => {
+      const targetVal = parseFloat(e.target.value) || 0;
+      const maxVal = parseFloat(seekRange.max) || 0;
+      timeText.textContent = `${formatTime(targetVal)} / ${formatTime(maxVal)}`;
+    });
+    seekRange.addEventListener('change', (e) => {
+      isUserInteracting = false;
+      sendControlCommand(tabId, 'seek', { value: parseFloat(e.target.value) });
+    });
 
     seekContainer.appendChild(seekRange);
     seekContainer.appendChild(timeText);
 
     bottomRow.appendChild(playbackInline);
     bottomRow.appendChild(seekContainer);
-
     row.appendChild(bottomRow);
 
     // Close / Remove Tab Button (Top-Right X)
@@ -581,10 +671,9 @@ document.addEventListener('DOMContentLoaded', () => {
     closeBtn.className = 'btn-close';
     closeBtn.title = 'Close Tab';
     closeBtn.appendChild(createSVGElement('<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>'));
-    
+
     closeBtn.addEventListener('click', (e) => {
       e.stopPropagation();
-      console.log(`[GMC-USER-CLICK] Close tab clicked for Tab #${tabId}`);
       row.style.opacity = '0';
       row.style.transform = 'scale(0.95)';
       row.style.transition = 'all 0.18s ease';
@@ -599,11 +688,9 @@ document.addEventListener('DOMContentLoaded', () => {
     });
 
     row.appendChild(closeBtn);
-
     return row;
   }
 
-  // Request live media status from background script (Background responds in 0ms via in-memory cache)
   function refreshMediaList() {
     chrome.runtime.sendMessage({ action: 'getAllMedia' }, (response) => {
       if (chrome.runtime.lastError) return;
@@ -611,7 +698,22 @@ document.addEventListener('DOMContentLoaded', () => {
     });
   }
 
-  // Handle external link clicks (Support & Ko-fi) reliably in browser extension context
+  if (rateUpBtn) {
+    rateUpBtn.addEventListener('click', () => {
+      dismissRatingBar();
+      chrome.tabs.create({ url: REVIEW_URL });
+    });
+  }
+  if (rateDownBtn) {
+    rateDownBtn.addEventListener('click', () => {
+      dismissRatingBar();
+      chrome.tabs.create({ url: FEEDBACK_FORM_URL });
+    });
+  }
+  if (rateDismissBtn) {
+    rateDismissBtn.addEventListener('click', dismissRatingBar);
+  }
+
   document.querySelectorAll('a.ext-link').forEach((link) => {
     link.addEventListener('click', (e) => {
       e.preventDefault();
@@ -627,10 +729,9 @@ document.addEventListener('DOMContentLoaded', () => {
   });
 
   refreshMediaList();
-  const pollInterval = setInterval(refreshMediaList, 300);
+  const pollInterval = setInterval(refreshMediaList, 750);
 
   window.addEventListener('unload', () => {
     clearInterval(pollInterval);
   });
 });
-

@@ -46,7 +46,7 @@ test('manifest.json is valid Manifest V3 and all referenced assets exist', () =>
     cs.js.forEach((jsFile) => {
       assert.ok(fs.existsSync(path.join(SRC_DIR, jsFile)), `Content script ${jsFile} exists on disk`);
     });
-    cs.css.forEach((cssFile) => {
+    (cs.css || []).forEach((cssFile) => {
       assert.ok(fs.existsSync(path.join(SRC_DIR, cssFile)), `Content stylesheet ${cssFile} exists on disk`);
     });
   });
@@ -121,6 +121,60 @@ test('getAppCategory correctly classifies media site URLs from background.js', (
   const local = getAppCategory('file:///C:/Users/media/audio.mp3');
   assert.strictEqual(local.key, 'local');
   assert.strictEqual(local.name, 'Local Media');
+});
+
+test('isDedicatedMediaSite matches hostnames only, not arbitrary paths or query strings', () => {
+  const bgCode = fs.readFileSync(path.join(SRC_DIR, 'background.js'), 'utf8');
+  const sandbox = {
+    chrome: {
+      storage: { local: { get: (k, cb) => { if (cb) cb({}); return Promise.resolve({}); }, set: () => {} } },
+      runtime: { onMessage: { addListener: () => {} }, lastError: null },
+      tabs: { query: (q, cb) => { if (cb) cb([]); return Promise.resolve([]); }, sendMessage: () => {}, update: () => {} },
+      commands: { onCommand: { addListener: () => {} } }
+    },
+    console,
+    Map,
+    Set,
+    URL,
+    Date,
+    Promise,
+    setTimeout,
+    clearTimeout
+  };
+  vm.createContext(sandbox);
+  vm.runInContext(bgCode, sandbox);
+
+  const isDedicated = sandbox.isDedicatedMediaSite;
+  assert.strictEqual(isDedicated('https://open.spotify.com/track/123'), true);
+  assert.strictEqual(isDedicated('https://www.youtube.com/watch?v=abc'), true);
+  assert.strictEqual(isDedicated('https://www.twitch.tv/somechannel'), true);
+  assert.strictEqual(isDedicated('https://example.com/search?q=youtube'), false);
+  assert.strictEqual(isDedicated('https://github.com/user/spotify-clone'), false);
+  assert.strictEqual(isDedicated('https://news.ycombinator.com/item?id=1&ref=apple'), false);
+});
+
+test('content.js parses without syntax errors', () => {
+  const contentCode = fs.readFileSync(path.join(SRC_DIR, 'content.js'), 'utf8');
+  assert.doesNotThrow(() => {
+    new vm.Script(contentCode);
+  }, 'content.js must have valid JavaScript syntax');
+});
+
+test('scoreMediaElement prefers playing non-muted media over paused or empty elements', () => {
+  const contentCode = fs.readFileSync(path.join(SRC_DIR, 'content.js'), 'utf8');
+  const match = contentCode.match(/function scoreMediaElement\([\s\S]*?\n  \}/);
+  assert.ok(match, 'scoreMediaElement function should exist in content.js');
+
+  const sandbox = {};
+  vm.createContext(sandbox);
+  vm.runInContext(`${match[0]}\nthis.scoreMediaElement = scoreMediaElement;`, sandbox);
+
+  const emptyEl = { paused: true, ended: false, muted: false, volume: 1, currentSrc: '', src: '', duration: NaN, currentTime: 0, readyState: 0, tagName: 'VIDEO', getBoundingClientRect: () => ({ width: 0, height: 0 }) };
+  const pausedEl = { paused: true, ended: false, muted: false, volume: 1, currentSrc: 'https://x.com/a.mp4', duration: 180, currentTime: 12, readyState: 4, tagName: 'VIDEO', getBoundingClientRect: () => ({ width: 640, height: 360 }) };
+  const playingEl = { paused: false, ended: false, muted: false, volume: 1, currentSrc: 'https://x.com/b.mp4', duration: 180, currentTime: 5, readyState: 4, tagName: 'VIDEO', getBoundingClientRect: () => ({ width: 640, height: 360 }) };
+
+  assert.ok(sandbox.scoreMediaElement(playingEl) > sandbox.scoreMediaElement(pausedEl));
+  assert.ok(sandbox.scoreMediaElement(pausedEl) > sandbox.scoreMediaElement(emptyEl));
 });
 
 // ============================================================================
